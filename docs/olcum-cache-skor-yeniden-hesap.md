@@ -1,149 +1,142 @@
-# Ölçüm cache / skor yeniden hesap — doğru uygulama sözleşmesi
+# Ölçüm cache / skor yeniden hesap — ortak uygulama sözleşmesi
 
-Bu belge iki konuyu birlikte kapatır:
+Bu belge **ortak kaynaktır**: katalog konfig (önyüz → tek tablo) + analyzer’ın DB’den beslenmesi + (sonraki faz) ölçüm cache / skor yeniden hesap. İş bu metne göre ilerler; çelişen eski taslaklar buna uyarlanır.
 
-1. `health-score-config.md` içindeki **katalog konfig tablolarının** yeterliliği
-2. YAML/ağırlık değişince **PMD’yi tekrar koşmadan** skoru doğru yeniden yazmak için gereken eksiksiz tasarım
-
-Hedef cümle: **ölçüm bir kez yapılır ve saklanır; formül (katalog) değişince yalnız skor motoru yeniden çalışır.**  
-“Kesinlikle hiç bozulmaz” vaadi verilmez; aşağıdaki sözleşmeye uyulursa ölçümlü tarama ile **aynı girdi → aynı skor** üretilir; sözleşme ihlalinde sistem **full ölçüme düşer**, sessiz yanlış skor yazmaz.
-
----
-
-## 1. Katalog konfig tabloları — yeterlilik değerlendirmesi
-
-Kaynak tasarım (`health-score-config.md`):
-
-| Tablo | Rol |
-|-------|-----|
-| `env.health_score_catalog_version` | Sürüm, status, `yaml_text`, checksum, audit |
-| `env.health_score_rule` | Normalize kural satırları (UI düzenleme) |
-| `env.health_score_globals` | priority_weights, bands, aggregation |
-
-### 1.1 Sonuç: neredeyse yeterli, biraz fazla / biraz eksik
-
-**Yeterli yönler**
-
-- Versioned katalog + draft/publish + audit doğru ürün modeli.
-- Analyzer’ın kaynak gerçeği olarak `yaml_text` (veya eşdeğer snapshot) saklanması doğru.
-- Normalize `rule` tablosu UI için uygundur (ağırlık / tavan satır satır).
-- Globals’ın ayrı tutulması ekranı sadeleştirir.
-
-**Fazla / riskli yön**
-
-Üç tabloda **çift kaynak** riski var:
-
-- UI `health_score_rule` günceller
-- Analyzer / export `yaml_text` okur
-- Publish anında ikisi senkron değilse tarama yanlış formülle gider
-
-**Eksikler (katalog tarafı)**
-
-Mevcut `HealthScoreCatalog.Rule` alanlarından dokümanda eksik olanlar:
-
-| Alan | Neden gerekli |
-|------|----------------|
-| `skip_on_record` | Record tiplerinde kural atlanır; UI’da yoksa kaybolur |
-| `sort_order` / `rule_ord` | YAML sırası / ekran sırası stabil kalsın |
-| `catalog_version` FK + unique `(catalog_version_id, rule_id)` | Aynı sürümde çift satır olmasın |
-
-`enabled` kolonu Phase 1’de tehlikelidir: kuralı kapatmak PMD XML’ini değiştirmez; “bulundu ama skora girmedi” ile “hiç bulunmadı” karışır. Phase 1’de ya **kullanma** ya da “yalnız skor paydasından çıkar, detection aynı” diye net etiketle.
-
-**Ölçüm cache / rescore için bu üç tablo yetmez**
-
-Bunlar yalnız **formülü** tutar. Yeniden skor için her metotta saklı **ölçüm paketi** (sinyaller + hit listesi) gerekir. O paket `method_risk_analyze` (veya eşdeğer measurement store) içindedir; katalog tablolarında değildir.
-
-### 1.2 Önerilen tablo modeli (katalog)
-
-Tercih edilen netlik:
+Hedef akış:
 
 ```text
-env.health_score_catalog_version   ← kaynak gerçek (yaml_text + checksum + status)
-env.health_score_rule              ← UI için türetilmiş; publish’te yaml_text’ten üretilir VEYA
-                                     kural tablosundan yaml_text yeniden build edilir
-env.health_score_globals           ← sürüm başına 1 satır (veya version satırında jsonb)
+Önyüz ağırlık/tavan düzenler
+        → Uygula
+        → tek tabloda yeni current satır (config_json = tam snapshot)
+        → önceki current → retired (salt okunur)
+        → analyzer bir sonraki taramada current’ı DB’den okur
+        → skorları o formülle yazar
 ```
 
-**Tek yön kuralı (zorunlu):** Publish anında yalnızca bir yol “yazan” olur.
+“Kesinlikle hiç bozulmaz” vaadi yok. Aşağıdaki kapılar kapanmadan kod yazılmaz; kapılar kapanınca skor zinciri bağlanır.
 
-| Strateji | Ne yapılır | Ne zaman |
-|----------|------------|----------|
-| **A — YAML asıl** (önerilen) | Draft YAML veya UI→YAML build; publish’te `yaml_text` checksum’lanır; rule/globals satırları `yaml_text` parse edilerek **yeniden yazılır** | Analyzer ile birebir uyum öncelikliyse |
-| **B — Normalize asıl** | UI rule/globals günceller; publish’te `yaml_text` **normalize tablolardan üretilir** | Form tabanlı UI öncelikliyse |
-
-İkisini aynı anda “elle düzenlenebilir asıl” yapma.
-
-`health_score_globals` ayrı tablo olmak zorunda değil; `catalog_version.globals_json` yeter. Ayrı tablo UI join’ini kolaylaştırır, zorunlu değil — **üç tablo fazla değil**, ama globals JSON kolona alınırsa iki tablo da yeter.
-
-### 1.3 Analyzer sonuç satırına ek
-
-`env.method_risk_analyze` (mevcut) üzerine:
-
-| Kolon / alan | Anlam |
-|--------------|--------|
-| `catalog_version` veya `catalog_version_id` | Bu skor hangi yayınlı katalogla üretildi |
-| `measurement_schema` | Ölçüm paketi şema sürümü (aşağıda) |
-| `score_schema` | Skor formülü / motor sürümü (aşağıda) |
-| `risk_inputs_json` içindeki **measurement** bloğu | Ham sinyaller + hit’ler (aşağıda) |
-
-Yeni “measurement” tablosu şart değil; mevcut satıra zengin JSON + iki şema alanı yeter. İleride hacim büyürse `env.method_measurement` ayrılabilir — Phase 1 için aşırı.
-
-### 1.4 Kısa karar
-
-| Soru | Cevap |
-|------|--------|
-| Tablolar fazla mı? | Hayır; 2–3 katalog tablosu makul. Globals JSON’a gömülebilir. |
-| Az mı? | Katalog için az değil. Rescore için **ölçüm alanları** eksik — onları catalog tablolarına değil `method_risk_analyze`’e ekle. |
-| Daha iyi mi böyle? | Versioned `yaml_text` + UI normalize + tek yön publish **doğru**. Inventory içinde ikinci skor motoru kopyalama. |
-| `enabled`? | Phase 1’de kapalı tut veya yalnız “skordan çıkar” anlamı ver. |
+**Kısıt (karar):** Başka tabloya kolon eklenmez (`method_risk_analyze`, `exception_scan_run`, vb. ALTER yok). Katalog için **tek versioned tablo**. İz / formül bağı mevcut zaman damgaları + config geçmişi (+ isteğe bağlı mevcut `risk_inputs_json` içi alan) ile çözülür.
 
 ---
 
-## 2. Ölçüm cache / skor yeniden hesap — ilkeler
+## 0. Kod yazmadan önce kapı listesi
 
-### 2.1 İki ayrı kimlik
+Hepsi netleşmeden / kapanmadan implementasyona geçilmez.
 
-Bugün `CACHE_SCHEMA_VERSION` hem ölçüm hem formül için tek anahtar gibi davranıyor; formül değişince dosya hash aynı olsa bile **PMD yeniden koşuyor**. Bunu ayır:
-
-| Kimlik | Ne zaman değişir | Etki |
-|--------|------------------|------|
-| `measurement_schema` | PMD sürümü, ruleset XML, metrik hesap kodu, hit üretimi, saklanan sinyal seti | Full ölçüm (PMD) |
-| `score_schema` | Katalog checksum / version, skor motoru algoritması (`HealthScoreEngine` davranışı) | Yalnız rescore |
-
-`score_schema` önerisi: `catalog.checksum` + motor sabitleri hash’i (veya `HealthScoreEngine` + `CACHE_SCHEMA` skor kısmı).  
-`measurement_schema` önerisi: tamsayı sürüm (`MEASUREMENT_SCHEMA = N`) — hit/sinyal şekli değişince artar.
-
-### 2.2 Değişmez sözleşme
-
-Aynı `measurement` + aynı katalog + aynı motor ⇒ **bit-eşit skor** (aynı yuvarlama).
-
-Bunu koruyan test zorunlu:
-
-1. Bir dosyayı full ölç  
-2. Measurement’ı sakla  
-3. Aynı katalogla rescore et → skorlar birebir  
-4. Weight değiştir → rescore skor değişir, measurement aynı kalır  
-5. Measurement’tan bir hit sil → sistem rescore reddeder, full ölçüme düşer
-
-### 2.3 Ne hızlanır / ne hızlanmaz
-
-| Senaryo | Beklenen |
-|---------|----------|
-| Publish: yalnız weight / metric_max / overflow / bands / w1-w2 | Rescore; PMD yok → büyük hız kazanımı |
-| Kod değişti (file_hash farklı) | O dosya full ölçüm |
-| PMD XML / measurement_schema değişti | Full ölçüm |
-| Yeni metrik sinyali eklendi, eski satırda yok | Full ölçüm (veya o dosya dirty) |
-| İlk tarama / cache boş | Full ölçüm |
+| # | Kapı | Karar (kilitli) |
+|---|------|------------------|
+| 1 | Uygula | Tam snapshot: UI’da görünmeyen alanlar korunur (`priority_weights`, `aggregation`, `aliases`, `signal`, `concept`, `scope`, `kind`, `scale`, `skip_on_record`, …). Override yalnız düzenlenen alanlar. Yeni satır `current`, eskisi `retired`. |
+| 2 | `enabled` | Snapshot’ta `enabled: false` kalır (geçmiş/UI). Analyzer skorda **yalnız `enabled != false` kuralları** kullanır; PMD XML aynı (detection değişmez). Switch etkisiz bırakılmaz. |
+| 3 | `bands` | Snapshot’ta durur. Phase 1’de Inventory pasta/eşikler **hâlâ sabitse** UI bant alanları **düzenlenemez** veya “şimdilik skor etiketine yansımaz” diye kilitli + uyarı. Weight/tavan/ceza düzenlenir. Bantlar Inventory’ye bağlanınca açılır. |
+| 4 | Tarama↔config bağı | **Başka tabloya kolon yok.** Çözüm: §1.3 zaman + pin kuralları. İsteğe bağlı: mevcut `risk_inputs_json` içine `catalogVersion`/`catalogChecksum` yaz (DDL yok). |
+| 5 | Analyzer kaynak | Tarama başında DB `current` okunur; yoksa jar classpath + **net log uyarısı** (`CATALOG_SOURCE=jar-fallback`). |
+| 6 | Draft | Yok / taramaya girmez. Yalnız `current` taranır. (UI “kaydetmeden uygula” veya taslak ayrı product kararı; tarayıcı draft okumaz.) |
+| 7 | PMD XML | Phase 1 dışı bilinçli (“ne bulunur” değişmez). |
+| 8 | Faktör etiketleri | Phase 1 sonra: katalog `concept`/id. Şimdilik sabit label kabul; ağırlık işini bloke etmez. |
 
 ---
 
-## 3. Saklanması gereken ölçüm paketi (eksiksiz)
+## 1. Tek tablo — katalog konfig
 
-`HealthScoreEngine.scoreMethod(Signals, List<Hit>, excluded, omittedSignals)` girdileri kalıcı olmalıdır.
+### 1.1 Şema (yeterli)
 
-### 3.1 Method measurement JSON (örnek şekil)
+Tek tablo, örn. `env.health_score_config` (ad netleşir):
 
-`risk_inputs_json` içine (veya ayrı kolon `measurement_json`) yazılacak kanonik paket:
+| Kolon | Ne için |
+|-------|---------|
+| `id` | PK |
+| `version` | örn. `health-v1.3` |
+| `status` | `current` / `retired` — aynı anda tek `current` (partial unique) |
+| `config_json` | Tam katalog snapshot (kurallar + globals) — **kaynak gerçek** |
+| `yaml_text` | İsteğe bağlı analyzer export; `config_json` ile aynı içerik |
+| `checksum` | İçerik hash; “formül değişti mi?” / cache kimliği |
+| `notes` | Uygulama notu |
+| `applied_at` | Bu satırın current olduğu an — **bir kez yazılır, sonra değişmez** |
+| `create_date` / `create_user` / `update_*` | Mevcut env audit kalıbı |
+
+Normalize `health_score_rule` / `globals` tabloları **yok**. UI `config_json` üzerinden çalışır.
+
+### 1.2 Uygula sözleşmesi
+
+1. Mevcut `current` satırı oku → tam `config_json` kopyala  
+2. UI değişikliklerini uygula (ağırlık, tavan, üst tavan, ceza, enabled, …)  
+3. Gizli alanları olduğu gibi bırak  
+4. `checksum` hesapla; yeni satır insert (`status=current`, `applied_at=now()`)  
+5. Eski satır `status=retired` (silinmez)  
+6. Transaction: partial unique bozulmasın (önce eski retired, sonra yeni current — veya eşdeğer güvenli sıra)
+
+### 1.3 “Hangi YAML ile skorlandı?” — başka tabloya kolon eklemeden
+
+Tarihe bakmak yeterli **ancak** şu kurallarla. Aksi halde §1.3.1 kırılır.
+
+#### 1.3.1 Kırılan senaryolar ve çözüm
+
+| Senaryo | Çözüm (DDL yok) |
+|---------|------------------|
+| Aynı günde birden fazla Uygula | `applied_at` **timestamp** (saniye+); lookup `applied_at <= T` olanların **max(applied_at)`** (eşitlikte max `id`) |
+| Tarama uzun, ortasında yeni `current` | Analyzer **tarama başında** bir kez `current` okur, bellekte pin’ler; bitene kadar o snapshot. Ortadaki Uygula **çalışan taramayı değiştirmez**. Geçmiş sorgu: metot → `scan_run` **start** zamanı `T` (bitiş değil) |
+| Saat dilimi / `applied_at` vs bitiş | Her yerde **UTC** (veya tek TZ) sakla/karşılaştır. Lookup her zaman **scan start**, finished_at değil |
+| Config satırı silindi / `applied_at` düzeltildi | **Silme yok** (yalnız retired). `applied_at` **immutable**. Audit ile düzeltme yasak; yanlışlık varsa yeni Uygula |
+| Jar fallback sanılıp “o günkü YAML” denmesi | DB `current` yoksa analyzer jar kullanır ve loglar. Geçmiş: o tarama aralığında hiç config satırı yoksa / checksum yoksa kaynak = jar. İsteğe bağlı netlik: `risk_inputs_json` içine `catalogSource`, `catalogVersion`, `catalogChecksum` yaz — **yeni kolon değil**, mevcut JSON |
+
+#### 1.3.2 Geçmiş lookup (kanonik)
+
+```text
+T = exception_scan_run.start / started_at   (metot satırının scan_run_id’si)
+
+config = satır where status in (current, retired)
+         and applied_at <= T
+         order by applied_at desc, id desc
+         limit 1
+
+yoksa → o tarama jar-fallback (veya seed öncesi)
+```
+
+`method_risk_analyze` / `scan_run` üzerine `catalog_version` kolonu **eklenmez**.
+
+#### 1.3.3 İsteğe bağlı güçlendirme (DDL yok)
+
+Analyzer zaten yazdığı `risk_inputs_json` içine:
+
+```json
+"catalogVersion": "health-v1.3",
+"catalogChecksum": "…",
+"catalogSource": "db-current" | "jar-fallback"
+```
+
+Tarih join’e ihtiyaç azalır; şema değişmez. Phase 1’de **önerilir**.
+
+### 1.4 Önyüzden tabloya ne gider?
+
+Evet: ağırlık, tavan, üst tavan, ceza, enabled (ve kararlı diğer override’lar) → Uygula → yeni `current`.
+
+Snapshot’ta UI’da görünmeyen alanlar **korunmalı**; yoksa analyzer bozulur.
+
+---
+
+## 2. Analyzer — DB’den besleme (bu repoda bağlanır)
+
+1. Tarama başı: DB’den `status=current` → `config_json` / `yaml_text` parse (`HealthScoreCatalog.parse`)  
+2. Yoksa / hata: jar `health-score-catalog.yaml` + uyarı log  
+3. Pin’li katalog tüm repo skorları bitene kadar değişmez  
+4. `enabled: false` kurallar skora girmez  
+5. İsteğe bağlı: `risk_inputs_json` katalog iz alanları (§1.3.3)  
+6. Classpath overwrite yok; draft okunmaz  
+
+XML (`pmd-ruleset-complexity.xml`) Phase 1’de sabit.
+
+---
+
+## 3. Ölçüm cache / skor yeniden hesap (sonraki faz)
+
+Formül (checksum) değişince bugün PMD’nin yeniden koşması uzun sürer. İleride:
+
+| Kimlik | Değişince |
+|--------|-----------|
+| `measurement_schema` | Full PMD ölçüm |
+| `score_schema` (= catalog checksum + motor) | Yalnız `HealthScoreEngine` rescore |
+
+### 3.1 Saklanacak measurement (mevcut `risk_inputs_json` içi; yeni tablo yok)
 
 ```json
 {
@@ -160,288 +153,110 @@ Bunu koruyan test zorunlu:
     "elseIfChain": 0
   },
   "hits": [
-    { "ruleName": "EmptyCatchBlock", "lowWeight": false },
-    { "ruleName": "AvoidDeeplyNestedIfStmts", "lowWeight": false }
+    { "ruleName": "EmptyCatchBlock", "lowWeight": false }
   ],
   "emptyCatchBlocks": 1,
   "classHits": [],
-  "recordType": false
+  "recordType": false,
+  "catalogVersion": "health-v1.3",
+  "catalogChecksum": "…",
+  "catalogSource": "db-current"
 }
 ```
 
-### 3.2 Alan sözlüğü
+Bugünkü `quality_inputs_json` özet adetleri **rescore için yetmez**; hit listesi şart.
 
-| Alan | Zorunlu | Not |
-|------|---------|-----|
-| `measurementSchema` | evet | Uyuşmazsa rescore yok |
-| `signals.*` | evet | `elseIfChain` bugün DB’de yok; **eklenmeli** |
-| `hits[]` | evet | Kalite + violation karmaşıklık için; yalnız critical/high özeti yetmez |
-| `hits[].ruleName` | evet | PMD / alias adı; motor `matchesHit` ile eşler |
-| `hits[].lowWeight` | evet | sealed / düşük ağırlık yolu |
-| `omittedSignals` | evet | Ölçülemeyen metrikler paydadan çıkar |
-| `excludedFromHealthScore` | evet | trivial accessor |
-| `emptyCatchBlocks` | evet | Hit üretimi ile tutarlı kalsın |
-| `classHits` / `recordType` | sınıf skoru için | Dosya/sınıf rollup rescore’ta gerekir |
-| `file_hash` | evet (mevcut) | Kod değişmedi mi |
-| `method` kimliği | evet | path + class + signature + startLine / java_method_id |
+Eksik/uyumsuz pakette: sessiz tahmin yok → o dosya full ölçüm.
 
-### 3.3 Bugünkü veri neden yetmiyor?
-
-| Mevcut | Rescore için |
-|--------|----------------|
-| `metrics` (CC, cognitive, npath, ncss, nesting, params) | Kısmen — `elseIfChain` yok |
-| `quality_inputs_json` (critical/high/medium/style **adet**) | Yetersiz — kural kuralı hit ve lowWeight yok; weight değişince yeniden dağıtılamaz |
-| `riskFactors` metin satırları | Kırılgan; parse edilerek motor girdisi yapılmamalı |
-| Skor alanları | Çıktı; girdi değil |
-
-**Sonuç:** Phase 3 “inputs_json ile yaklaşık recompute” ancak **hit listesi yazıldıktan sonra** “yaklaşık” değil **tam** olur. Hit’siz simülasyon bilinçli olarak hatalı kalır.
-
-### 3.4 Sınıf / dosya / proje
-
-Metot rescore yetmez. Aynı pass’te:
-
-1. Metot skorları  
-2. Sınıf: metot LOC ağırlıklı ortalama + `classHits`  
-3. Dosya / modül / proje özetleri  
-
-Bunlar measurement’dan türetilir; PMD gerekmez.
-
----
-
-## 4. Tarama akışı (analyzer)
+### 3.2 Akış
 
 ```text
-                    ┌─────────────────────────────┐
-                    │ Published katalog yükle     │
-                    │ (path / API / fallback jar) │
-                    └──────────────┬──────────────┘
-                                   ▼
-                    score_schema = f(catalog, engine)
-                    measurement_schema = sabit N
-                                   ▼
-              Her repo / dosya için:
-                                   │
-                    file_hash aynı mı?
-                         │
-            hayır ───────┴─────── evet
-              │                     │
-              ▼                     ▼
-         FULL ÖLÇÜM          önceki satırda
-         (PMD+metrik)        measurement_schema
-              │              uyumlu + paket tam mı?
-              │                     │
-              │            hayır ───┴─── evet
-              │              │            │
-              │              ▼            ▼
-              │         FULL ÖLÇÜM    RESCORE
-              │         (eksik/kirli) (HealthScoreEngine)
-              │              │            │
-              └──────────────┴──────┬─────┘
-                                    ▼
-                     method_risk_analyze yaz
-                     (measurement + scores + catalog_version)
-                                    ▼
-                     score_schema / catalog_version güncelle
+Tarama başı: current katalog pin
+Her dosya:
+  file_hash aynı ve measurement tam ve measurement_schema uyumlu?
+    evet + yalnız score_schema değişti → RESCORE
+    hayır → FULL ÖLÇÜM (PMD)
+Skor + measurement’ı mevcut kolonlara yaz
 ```
 
-### 4.1 Rescore kabul koşulları (hepsi true)
+---
 
-1. `file_hash` (veya eşdeğer içerik kimliği) eşleşiyor  
-2. Önceki `measurementSchema ==` güncel `MEASUREMENT_SCHEMA`  
-3. `signals` zorunlu alanları dolu  
-4. `hits` dizisi mevcut (boş dizi geçerli; `null` değil)  
-5. `omittedSignals` / `excludedFromHealthScore` mevcut  
-6. Sınıf rollup gerekiyorsa `classHits` / `recordType` mevcut  
+## 4. Etki modeli
 
-Herhangi biri false → **o dosya/metot full ölçüm**; sessiz tahmin yok.
-
-### 4.2 Rescore adımları
-
-1. Measurement paketini oku  
-2. `HealthScoreEngine.scoreMethod(...)` çağır  
-3. `risk_score`, `quality_score`, `risk_inputs_json` skor kısımları, `quality_inputs_json` yeniden yaz  
-4. **Measurement bloğunu değiştirme**  
-5. `catalog_version` / `score_schema` yeni yayınlı değere yaz  
-6. Rollup’ları yeniden hesapla  
-
-### 4.3 Full ölçüm adımları
-
-1. PMD ruleset + JavaMetrics (bugünkü pipeline)  
-2. Measurement paketini üret ve yaz  
-3. Skoru aynı motorla yaz  
-4. Her iki şema alanını yaz  
-
-### 4.4 Catalog publish sonrası
-
-UI publish **skor üretmez**. Sonraki analyzer koşusu:
-
-- Kod aynıysa → rescore path  
-- `complexity.cache.enabled` / DB file_hash yolu measurement’ı korur; skor kimliği değişti diye PMD’yi **kırmamalı**
-
-Bugünkü davranış (`hashedScanMatchesScore` false → hash’leri boşalt → yeniden ölç) **değiştirilecek**: skor uyuşmazlığında hash’ler durur, measurement okunur, yalnız skor yenilenir.
+| Adım | Ne olur |
+|------|---------|
+| Önyüz düzenle (Uygula öncesi) | DB değişmez |
+| Uygula | Yeni `current`; skorlar henüz eski |
+| Sonraki analyzer taraması | Yeni formül; detection aynı |
+| Inventory okur | Yeni `method_risk_analyze` puanları |
+| Kod aynı + measurement hazır (faz 2) | PMD’siz rescore mümkün |
 
 ---
 
-## 5. Katalog publish ile analyzer köprüsü
+## 5. Fazlar
 
-`health-score-config.md` ile uyumlu minimum:
+### Phase 0 — Kapılar + seed
 
-1. Analyzer published YAML’ı path veya API’den okur; yoksa classpath default  
-2. Her `method_risk_analyze` satırına `catalog_version` (veya id) yazılır  
-3. Inventory sonuç ekranları eski taramayı kendi `catalog_version` ile gösterir  
-4. UI’da durum şeridi: “Yayınlı sürüm / Son tarama bu sürümle mi?”
+- Tek tablo DDL + ilk `current` (jar YAML import)  
+- Kapı listesi (§0) ürün/owner onayı  
 
-Öneri (Phase 1): **dosya/path** (`HEALTH_SCORE_CATALOG_PATH`); API ikinci adım.
+### Phase 1 — Konfig zinciri (başlangıç)
 
----
+1. Inventory Backend: tablo + Uygula API + yetki  
+2. **Bu repo (analyzer):** DB `current` oku, pin, `enabled`, jar fallback, `risk_inputs_json` iz alanları  
+3. Inventory UI: gizli/yetkili ekran; bant kilidi; “sonraki taramada geçerli”  
 
-## 6. UI / Backend — rescore ile ilişkili ekran metinleri
+Sıra: Backend seed → Analyzer okuma → UI Uygula.
 
-Publish uyarısı (zorunlu metin anlamı):
+### Phase 2 — Operasyon
 
-> Kaydetmek draft’tır. Yayınlamak sonraki analyzer taramasının formülünü değiştirir.  
-> Kod değişmediyse tarama **ölçümü tekrarlamadan skorları yeniden hesaplar**.  
-> PMD ruleset veya ölçüm şeması değiştiyse tam ölçüm gerekir.
+- Geçmiş liste (`retired` + `applied_at`)  
+- “Son tarama bu current ile mi?” (tarih lookup veya JSON iz)  
 
-Durum şeridi:
+### Phase 3 — Measurement + rescore
 
-| Gösterge | Anlam |
-|----------|--------|
-| Yayınlı: `health-v1.3` | `status=published` |
-| Son tarama katalog: `health-v1.2` | method_risk’ten max scan |
-| Yeniden tarama gerekli | published ≠ son tarama katalog |
-| Son tarama modu | `rescore` / `full` / `mixed` (scan meta) |
+- Hit/sinyal paketi, şema ayrımı, PMD’siz yeniden skor  
 
-Phase 3 simülasyon: **aynı measurement paketi** + draft katalog ile analyzer motorunun (veya paylaşılan library’nin) dry-run’ı. Inventory’ye ikinci skor motoru kopyalama — çift kaynak yasağı `health-score-config.md` ile aynı.
+### Phase 4 — Bantlar + etiketler + (isteğe) PMD XML
+
+- Inventory bantları `config_json.bands`  
+- Faktör label katalogdan  
+- XML ayrı yetki  
 
 ---
 
-## 7. DDL / alan ekleri (özet)
+## 6. Checklist
 
-### 7.1 Katalog (Inventory)
+### Analyzer
 
-`health_score_catalog_version` — dokümandaki gibi + zorunlu:
-
-- `yaml_text`, `checksum`, `status`, audit alanları  
-- İsteğe bağlı: `globals_json` (ayrı globals tablosu yerine)
-
-`health_score_rule` — dokümandaki kolonlar + :
-
-- `skip_on_record boolean not null default false`  
-- `rule_ord int`  
-- unique `(catalog_version_id, rule_id)`  
-- Phase 1: `enabled` kullanma veya anlamını kilitle
-
-### 7.2 Sonuç (Analyzer yazar)
-
-`method_risk_analyze`:
-
-- `catalog_version text` (veya FK id)  
-- `measurement_schema int`  
-- `score_schema text` (checksum)  
-- `risk_inputs_json` / `measurement_json` içinde §3 paketi  
-
-İsteğe bağlı scan meta (`exception_scan_run` veya job.json):
-
-- `catalog_version`, `rescore_files`, `remeasured_files`, `rescore_rejected_incomplete`
-
-### 7.3 Gerekmeyen tablolar (Phase 1)
-
-- Ayrı `method_measurement` (şimdilik JSON yeter)  
-- Ayrı `score_recompute_job` (tarama zaten job)  
-- Inventory’de skor sonuç cache tablosu (method_risk yeterli)
-
----
-
-## 8. Bozulma / kaçırma riskleri ve kapılar
-
-| Risk | Kapı |
-|------|------|
-| Hit saklanmadan rescore | Kabul koşulu 4 → full ölçüm |
-| `elseIfChain` eksik | Kabul koşulu 3 → full ölçüm |
-| Eski satırlar (schema yok) | Uyumsuz → full ölçüm; bir kez dolunca sonraki publish’ler ucuz |
-| Metot “kaçtı” (yanlış excluded) | Measurement’da flag; full ölçümle aynı kod yolu yazmalı |
-| İmputed / ölçülemedi | Skor null kalır; rescore uydurma skor yazmaz |
-| Alias / rule_id rename | measurement_schema bump veya hit kanonik id’ye normalize |
-| Ruleset XML değişti, YAML aynı | measurement_schema bump → full |
-| Çift kaynak yaml vs rule tablosu | Tek yön publish (§1.2) |
-| Yuvarlama farkı | Aynı `HealthScoreEngine`; golden test |
-| Workers / paralel | Rescore CPU hafif; measurement yazımı atomik satır |
-
-**Metot kaçırmama garantisi:** Rescore, measurement’daki metot kümesini kullanır. Full ölçümdeki metot keşfi (PMD AST) tekrarlanmaz. Bu yüzden:
-
-- Measurement eksik metot içeriyorsa rescore da eksik kalır (kaynak full ölçüm hatası)  
-- Measurement doğruysa rescore metot eklemez/silmez; yalnız skor yazar  
-- Kod değiştiyse file_hash kırılır → full ölçüm → metot kümesi yenilenir  
-
-Yani “kaçırma” rescore’un değil, **önceki ölçümün veya hash tespitinin** problemidir. Hash false-negative (kod değişti sayılmadı) klasik cache riskidir; mevcut file_hash SHA ile aynı kapı.
-
----
-
-## 9. Test planı (zorunlu)
-
-1. **Golden parity:** full ölçüm → measurement dump → aynı katalog rescore → skor JSON eşit  
-2. **Weight delta:** Cyclomatic weight değiştir → yalnız complexity skorları değişir; signals/hits byte-eşit  
-3. **Incomplete reject:** hits=null satır → rescore reddi + o dosya full  
-4. **Schema bump:** MEASUREMENT_SCHEMA+1 → tüm dosyalar full  
-5. **Publish without code change:** published checksum değişir, file_hash aynı → tarama logunda `rescore`, PMD adımı yok/minimal  
-6. **Mixed repo:** bazı dosyalar dirty hash → mixed sayaçlar  
-7. **Imputed:** ölçülemedi satır skor null kalır  
-8. **Catalog fallback:** path yok → jar default; tarama yine tamamlanır  
-
----
-
-## 10. Fazlara oturtma
-
-| Faz | İş | Rescore? |
-|-----|-----|----------|
-| Phase 0 | Katalog seed + salt okunur UI | Hayır |
-| Phase 1a | Analyzer published katalog okur + `catalog_version` yazar | Hayır (hâlâ full veya bugünkü cache) |
-| **Phase 1b** | Measurement paketi yaz + kimlik ayrımı + rescore path | **Evet — asıl hız kazanımı** |
-| Phase 2 | Diff / rollback / “tarama gerekli” rozeti | Meta |
-| Phase 3 | Draft ile before/after (aynı measurement) | Simülasyon = rescore dry-run |
-| Phase 4 | PMD XML | measurement_schema bump |
-
-`health-score-config.md` açık soru 3 cevabı:  
-**Publish sonrası varsayılan = measurement cache + skor yeniden hesap; full rescan yalnız measurement_schema / kod / eksik paket.**
-
----
-
-## 11. Checklist (uygulama)
-
-### Analyzer (`exception-complexity-analyzer`)
-
-- [ ] `MEASUREMENT_SCHEMA` sabiti; `score_schema` = katalog checksum (+ motor)  
-- [ ] `risk_inputs_json` / `measurement_json` kanonik paket (§3)  
-- [ ] `elseIfChain`, `hits`, `omittedSignals`, `excluded` yazımı  
-- [ ] `hashedScanMatchesScore` yerine: skor farklıysa rescore; measurement uyumsuzsa full  
-- [ ] Published katalog `loadFromPath` / env; classpath fallback  
-- [ ] `catalog_version` kolonuna yaz  
-- [ ] Golden parity + incomplete-reject testleri  
-- [ ] Log: `rescore_files`, `remeasured_files`, `rejected_incomplete`
+- [ ] DB `current` yükleme + pin  
+- [ ] Jar fallback + log  
+- [ ] `enabled: false` skordan çıkar  
+- [ ] `risk_inputs_json`: catalogVersion / checksum / source (DDL yok)  
+- [ ] (Phase 3) measurement paketi + rescore path  
 
 ### Inventory Backend
 
-- [ ] Catalog version / rule / globals DDL (§1, §7)  
-- [ ] Publish tek yön (yaml↔normalize)  
-- [ ] API role-gate  
-- [ ] `method_risk_analyze` okurken `catalog_version` göster
+- [ ] Tek tablo + partial unique `current`  
+- [ ] Seed + Uygula (tam snapshot, immutable `applied_at`, silme yok)  
+- [ ] API 403 role-gate  
 
 ### Inventory UI
 
 - [ ] Gizli giriş + role-gate  
-- [ ] Draft / publish / “sonraki taramada; kod aynıysa rescore” metni  
-- [ ] Durum şeridi: yayınlı vs son tarama katalog
+- [ ] Weight/tavan/ceza/enabled; bands Phase 1 kilit/uyarı  
+- [ ] “Sonraki taramada geçerli”; draft taramaya gitmez  
 
 ### Bilinçli dışarıda
 
-- [ ] Inventory içinde ikinci skor motoru  
-- [ ] Hit’siz “yaklaşık” kalite rescore’unu doğru saymak  
-- [ ] Jar içi YAML overwrite  
-- [ ] Draft’ı production taramaya sessiz vermek  
+- [ ] Başka tabloya catalog kolonu  
+- [ ] Inventory’de ikinci skor motoru  
+- [ ] Jar YAML overwrite  
+- [ ] Phase 1 PMD XML konfig  
+- [ ] Hit’siz “yaklaşık kalite rescore”u doğru saymak  
 
 ---
 
-## 12. Tek cümlelik özet
+## 7. Tek cümlelik özet
 
-**Katalog için 2–3 versioned tablo doğru ve yeterli; rescore için asıl eksik, katalog değil — her metoda yazılan tam measurement paketidir. Kimlikleri ayır, paketi eksiksiz sakla, eksikte full ölçüme düş: o zaman hızlanır ve skorlar ölçümlü tarama ile aynı hesaplanır; metot kümesi önceki doğru ölçümle korunur, uydurma tamamlanmaz.**
+**Tek versioned tablo + tam `config_json` yeter; başka tabloya kolon yok. Geçmiş = scan start + immutable `applied_at` zinciri (pin + silme yasağı); netlik için iz mevcut JSON’a yazılır. Analyzer DB `current` okur. Kapılar (§0) kapanmadan kod yok; kapanınca Uygula → sonraki tarama zinciri tamamlanır. Rescore hızı Phase 3 measurement ile gelir.**
