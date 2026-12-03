@@ -5,8 +5,8 @@ Bu dosya **ortak kaynaktır** (üç repo agent’ı buna göre çalışır). Çe
 | Repo | Rol |
 |------|-----|
 | `exception-complexity-analyzer` | PMD ölçüm + `HealthScoreEngine`; DB katalog; **rescore API/job** (PMD’siz) |
-| `System-Inventory-Backend` | Config tablosu, Uygula API, override API, rescore tetikleme |
-| `System-Inventory-UI` | Analiz Konfigürasyonu (+ sonra jar override) |
+| `System-Inventory-Backend` | Config tablosu, Uygula API, rescore tetikleme |
+| `System-Inventory-UI` | Analiz Konfigürasyonu (+ sonra jar override UI) |
 
 **Şu an:** Yalnız sözleşme (markdown + DDL). **Uygulama kodu yazılmaz** ta ki §6 A1 açıkça başlatılana kadar.
 
@@ -16,34 +16,36 @@ Bu dosya **ortak kaynaktır** (üç repo agent’ı buna göre çalışır). Çe
 
 | # | Konu | Karar |
 |---|------|--------|
-| 1 | Kaynak gerçek | Tek tablo `env.health_score_catalog_version` + `config_json` (`yaml_text` yok) |
+| 1 | Kaynak gerçek | **Tek tablo** `env.health_score_catalog_version` + `config_json` (`yaml_text` yok) |
 | 2 | Kolon seti | **`status` / `checksum` / `notes` yok.** Güncel = `ORDER BY applied_at DESC LIMIT 1` |
-| 3 | Uygula | Yeni satır insert; eski satırlar olduğu gibi kalır (silinmez). `applied_at` immutable; gizli alanlar korunur |
-| 4 | `enabled` | Analyzer skorda `enabled != false`; PMD XML aynı |
-| 5 | `bands` | Snapshot’ta durur; Inventory pastası bağlanana kadar UI kilit/uyarı |
-| 6 | Tarama↔config | Yalnız `catalog_version_id` (`exception_scan_run` + `method_risk_analyze`). **`catalog_checksum` yok** |
-| 7 | Analyzer katalog | Tarama / rescore başı: DB güncel satır pin (`id`); yoksa jar fallback + log |
-| 8 | Draft | Taramaya girmez |
-| 9 | PMD XML | Pricing’den ayrı; detection sonra |
-| 10 | Skor motoru | **Yalnız analyzer.** Inventory ikinci motor kopyalamaz |
-| 11 | Uygula sonrası skor | **PMD yok.** Measurement + `HealthScoreEngine` rescore → `method_risk_analyze` |
-| 12 | Full tarama | Formül-only değişiklikte hedef değil; kod/ruleset/measurement eksikse full ölçüm |
-| 13 | Jar ağırlık | Global ⊕ artifact override; **rescore’dan sonra** (A → B) |
-| 14 | Artifact bağı | `method_risk.java_method_id` → `java_method` → `java_class.artifact_id` → `env.artifact` |
+| 3 | Uygula | Yeni satır insert; eski satırlar kalır (silinmez). `applied_at` immutable; gizli alanlar korunur |
+| 4 | Jar override tablosu | **Yok.** Ayrı `…_artifact_override` tablosu açılmaz |
+| 5 | Artifact DB kolonu | **Hiçbir tabloya `artifact_id` kolonu eklenmez** (method_risk / scan_run / catalog_version dahil) |
+| 6 | Jar sapması nerede | `config_json.artifact_overrides` — anahtar = `env.artifact.id` (string) |
+| 7 | Jar nasıl bulunur (skor) | Mevcut zincir: `method_risk.java_method_id` → `java_method` → `java_class.artifact_id` → `env.artifact` |
+| 8 | `enabled` | Analyzer skorda `enabled != false`; PMD XML aynı |
+| 9 | `bands` | Snapshot’ta; Inventory pastası bağlanana kadar UI kilit/uyarı |
+| 10 | Tarama↔config | Yalnız `catalog_version_id` (`exception_scan_run` + `method_risk_analyze`). **`catalog_checksum` yok** |
+| 11 | Analyzer katalog | Tarama / rescore başı: DB güncel satır pin (`id`); yoksa jar-classpath fallback + log |
+| 12 | Draft | Taramaya girmez |
+| 13 | Skor motoru | **Yalnız analyzer.** Inventory ikinci motor kopyalamaz |
+| 14 | Uygula sonrası skor | **PMD yok.** Measurement + `HealthScoreEngine` rescore → `method_risk_analyze` |
+| 15 | Full tarama | Formül-only’de hedef değil; kod/ruleset/measurement eksikse full ölçüm |
+| 16 | Sıra | Önce global rescore (A); jar UI/merge (B) sonra |
 
 ---
 
 ## 1. Hedef ürün akışı (kilitli)
 
 ```text
-[UI] ağırlık / enabled (± jar override)
+[UI] ağırlık / enabled (± jar sapması config_json içinde)
         → Uygula
         → health_score_catalog_version (yeni satır; güncel = en son applied_at)
-        → (+ jar override kaydı, Phase B)
         → Inventory Backend rescore tetikler
         → Analyzer rescore (PMD YOK)
-              okur: method_risk measurement (metrik + hit…)
-              efektif katalog = global ⊕ override(artifact)
+              okur: method_risk measurement
+              jar = java_method_id zinciri → artifact_id
+              efektif = global rules ⊕ config_json.artifact_overrides[artifact_id]
               yazar: risk_score, quality_score, quality_inputs…, catalog_version_id
         → Katalog sağlığı anında yeni puanları gösterir
 ```
@@ -60,53 +62,47 @@ PMD yalnız: kod değişti / measurement eksik / ruleset-XML / measurement_schem
 | Config DDL | Inventory + analyzer SQL hizalı (§3); uygulama kodu yok |
 | Analyzer DB güncel okuma | Yok (classpath YAML) |
 | Rescore job/API | Yok |
-| Measurement (rescore girdisi) | Metrikler `risk_inputs_json`’da var. **`elseIfChain` DB’ye yazılmıyor.** Hit listesi / `lowWeight` / `omittedSignals` yok. `quality_inputs.rules` yalnız `drop>0` |
-| Jar override | Yok |
+| Measurement | Metrikler `risk_inputs_json`’da var. **`elseIfChain` yazılmıyor.** Hit / `lowWeight` / `omittedSignals` yok. `quality_inputs.rules` yalnız `drop>0` |
+| Jar override in `config_json` | Yok |
 | Uygula → hemen skor | Yok |
 
 ---
 
-## 3. Şema
+## 3. Şema — tek liste
 
-### 3.1 Global — `env.health_score_catalog_version`
+| Tablo | Ne yapılır |
+|-------|------------|
+| **`env.health_score_catalog_version`** | **Tek yeni tablo.** `config_json` = global kurallar + isteğe `artifact_overrides`. Güncel = son `applied_at`. |
+| **`env.exception_scan_run`** | Yalnız **`catalog_version_id`** |
+| **`env.method_risk_analyze`** | Yalnız **`catalog_version_id`**. Skorlar burada. **`artifact_id` eklenmez** |
+| **`env.artifact`** | Dokunulmaz |
+| **`env.java_class`** | Dokunulmaz (`artifact_id` zaten var) |
+| **`env.java_method`** | Dokunulmaz |
 
-DDL: `sql/health_score_catalog_version.sql` (= Inventory `sql/env_ddl/…` ile aynı sözleşme)
+DDL: `sql/health_score_catalog_version.sql` (= Inventory `sql/env_ddl/…`).
 
-| Kolon | Anlam |
-|-------|--------|
-| `id` | Sürüm PK |
-| `version` | Etiket (örn. `health-v1.3`) |
-| `config_json` | Tam snapshot — kaynak gerçek |
-| `applied_at` | Uygulama anı; **güncel = en son** |
-| audit | `create_*` / `update_*` |
+**Yok:** `status`, `checksum`, `notes`, `yaml_text`, `catalog_checksum`, ayrı override tablosu, yeni `artifact_id` kolonları.
 
-**Yok:** `status`, `checksum`, `notes`, `yaml_text`. Partial unique yok.
+### 3.1 `config_json` (jar dahil)
 
-### 3.2 Tarama bağı
-
-- `exception_scan_run.catalog_version_id`
-- `method_risk_analyze.catalog_version_id` (denormalize)
-
-**Yok:** `catalog_checksum`.
-
-### 3.3 Jar override (Phase B — henüz DDL yok; taslak)
-
-```text
-env.health_score_catalog_artifact_override
-  id
-  catalog_version_id   FK → health_score_catalog_version
-  artifact_id          FK → env.artifact
-  overrides_json       jsonb   -- { "CyclomaticComplexity": { "weight": 20, "enabled": false }, ... }
-  applied_at           timestamptz
-  audit…
-  UNIQUE (catalog_version_id, artifact_id)
+```json
+{
+  "version": "health-v1.3",
+  "priority_weights": { "critical": 10, "high": 6, "medium": 3, "low": 1 },
+  "aggregation": { "w1": 50, "w2": 50 },
+  "bands": {},
+  "rules": [ { "id": "CyclomaticComplexity", "weight": 14, "enabled": true } ],
+  "artifact_overrides": {
+    "42": {
+      "CyclomaticComplexity": { "weight": 20, "enabled": false }
+    }
+  }
+}
 ```
 
-`efektif kural = global rule ⊕ overrides_json[ruleId]` (yoksa global).
+`efektif kural = rules[id] ⊕ artifact_overrides[artifactId][id]` (yoksa global).
 
-### 3.4 Measurement (rescore girdisi)
-
-Kanonik paket (yazım analyzer’da, A1):
+### 3.2 Measurement (rescore girdisi — A1 yazım)
 
 ```json
 {
@@ -131,11 +127,8 @@ Kanonik paket (yazım analyzer’da, A1):
 }
 ```
 
-Kurallar:
-
-- Hit listesi **tüm** isabetler (düşüş 0 dahil); yalnız `quality_inputs.rules` yetmez  
-- Eksik/uyumsuz `measurementSchema` → satır rescore edilmez; sessiz uydurma yok  
-- Eski satırlar: bir full tarama / backfill ile dolar  
+- Hit listesi **tüm** isabetler; yalnız `quality_inputs.rules` yetmez  
+- Eksik measurement → rescore skip; sessiz uydurma yok  
 
 ---
 
@@ -143,26 +136,27 @@ Kurallar:
 
 ### 4.1 Analyzer
 
-1. Taramada measurement paketi yaz (§3.4)  
-2. Güncel katalog pin (`applied_at` en son) + `enabled` + `catalog_version_id` yaz  
-3. Rescore API/CLI/job (PMD yok): measurement → efektif katalog → `HealthScoreEngine` → skor güncelle  
-4. Inventory motor taşımaz; bu API’yi çağırır  
+1. Taramada measurement yaz (§3.2)  
+2. Güncel katalog pin + `enabled` + `catalog_version_id`  
+3. Rescore API/CLI/job (PMD yok)  
+4. Inventory motor taşımaz  
 
-### 4.2 Inventory (analyzer A1 bitince)
+### 4.2 Inventory (A1 bitince)
 
-1. Uygula → yeni satır  
-2. Rescore tetikle  
-3. UI: hesaplanıyor / tamam (full tarama şart değil)  
+Uygula → rescore tetik → UI durum.
 
-### 4.3 Test kabulü
+### 4.3 Test
 
-Weight değiştir → Uygula → PMD yok → `method_risk` skor + `catalog_version_id` güncellendi.
+Weight değiştir → Uygula → PMD yok → skor + `catalog_version_id` güncellendi.
 
 ---
 
 ## 5. Jar kırılımı (Phase B — A’dan sonra)
 
-Override DDL + UI + rescore’ta artifact merge. `java_method_id` NULL → global + `unmatchedArtifact` sayacı.
+- UI: artifact seç → sapmaları `config_json.artifact_overrides`’a yaz → Uygula (yeni catalog satırı)  
+- Rescore: `java_method_id` zinciriyle `artifact_id` bul → merge  
+- `java_method_id` NULL → global + `unmatchedArtifact` sayacı  
+- Yeni tablo / yeni `artifact_id` kolonu **yok**
 
 ---
 
@@ -172,35 +166,26 @@ Kod **yalnız bu sıra ve açık başlatma ile.**
 
 ### A1 — Analyzer (önce)
 
-- [ ] DB güncel satır (`applied_at DESC LIMIT 1`) + pin + jar fallback  
+- [ ] DB güncel (`applied_at DESC LIMIT 1`) + pin + classpath fallback  
 - [ ] `enabled`  
-- [ ] Measurement paketi (`elseIfChain`, hits+lowWeight, schema)  
+- [ ] Measurement paketi  
 - [ ] `catalog_version_id` yazımı  
 - [ ] Rescore API/job + golden test  
-- [ ] Endpoint/CLI sözleşmesini markdown’a not  
+- [ ] Endpoint/CLI notu  
 
 **Bitince** Inventory bağlama.
 
-### A2 — Inventory Backend
-
-- [ ] Seed + Uygula  
-- [ ] Rescore tetik  
-- [ ] 403  
-
-### A3 — Inventory UI
-
-- [ ] Rescore UX metni  
-
-### A4 — Ortak test (§4.3)
-
-### B1 / B2 — Jar override (analyzer merge + Inventory tablo/UI)
+### A2 — Inventory Backend — Uygula + rescore tetik + 403  
+### A3 — Inventory UI — rescore UX  
+### A4 — Ortak test (§4.3)  
+### B — Jar: UI + `artifact_overrides` + analyzer merge  
 
 ---
 
 ## 7. Konfig ekranı
 
 `Seçenekler → Analiz Konfigürasyonu` + role-gate.  
-Phase A: global weight/tavan/ceza/enabled; bands kilit. Phase B: + jar.
+Phase A: global. Phase B: + jar sapması (aynı Uygula → aynı tablo).
 
 ---
 
@@ -208,13 +193,15 @@ Phase A: global weight/tavan/ceza/enabled; bands kilit. Phase B: + jar.
 
 | Risk | Kapı |
 |------|------|
-| İkinci skor motoru (Inventory) | Yasak |
+| İkinci skor motoru | Yasak |
 | Hit’siz yaklaşık kalite rescore | Yasak |
+| Ayrı jar override tablosu | **Yapılmayacak** |
+| Herhangi bir yere yeni `artifact_id` kolonu | **Yapılmayacak** |
 | `status` / `checksum` / `notes` / `catalog_checksum` | **Yapılmayacak** |
-| Eksik measurement | Skip + sayaç; gerekirse full tarama |
-| `java_method_id` boş (jar) | Global; unmatched log |
+| `java_method_id` boş | Global; unmatched log |
+| Eksik measurement | Skip + sayaç |
 
-Açık (bloklamaz): rescore kapsamı varsayılanı — öneri latest per repo.
+Açık (bloklamaz): rescore kapsamı — öneri latest per repo.
 
 ---
 
@@ -225,7 +212,7 @@ Açık (bloklamaz): rescore kapsamı varsayılanı — öneri latest per repo.
 | **A1** | Analyzer measurement + rescore |
 | **A2–A3** | Inventory Uygula → rescore |
 | **A4** | PMD’siz weight testi |
-| **B** | Jar override |
+| **B** | Jar via `config_json.artifact_overrides` |
 | **C** | Bantlar / label / PMD XML |
 
 ---
@@ -236,21 +223,21 @@ Açık (bloklamaz): rescore kapsamı varsayılanı — öneri latest per repo.
 
 - [ ] DB güncel + pin + fallback  
 - [ ] enabled / measurement / `catalog_version_id` / rescore  
-- [ ] (B) artifact merge  
+- [ ] (B) `artifact_overrides` merge  
 
 ### Inventory Backend
 
 - [ ] Uygula + seed + rescore tetik  
-- [ ] (B) override  
+- [ ] (B) `artifact_overrides` Uygula’da korunur/yazılır  
 
 ### Inventory UI
 
 - [x] Analiz Konfigürasyonu girişi  
 - [ ] rescore UX  
-- [ ] (B) jar  
+- [ ] (B) jar sapması  
 
 ---
 
 ## 11. Özet
 
-**Güncel katalog = son `applied_at`; `status`/`checksum`/`notes` yok. Önce analyzer measurement + PMD’siz rescore; sonra jar override. Şu an yalnız sözleşme — uygulama kodu yok.**
+**Tek tablo; jar sapması `config_json.artifact_overrides` içinde; hiçbir yere `artifact_id` kolonu eklenmez. Skor jar’ı mevcut `java_method_id` zinciriyle bulunur. Önce PMD’siz rescore, sonra jar UI. Şu an yalnız sözleşme.**
