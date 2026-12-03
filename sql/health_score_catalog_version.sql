@@ -1,10 +1,9 @@
 -- Analiz konfigürasyonu sürümleri (karmaşıklık / kalite skor kataloğu).
 -- Kaynak: docs/health-score-config.md
 -- Phase 1: tek tablo. Uygula = yeni current; eski current → retired.
---
--- Tek kaynak: config_json (jsonb). Ayrı yaml_text yok (çift kayıt yok).
--- Başka tabloya kolon eklenmez (exception_scan_run / method_risk_analyze ALTER yok).
--- Tarama↔config bağı: scan started_at + applied_at lookup; isteğe bağlı iz risk_inputs_json içinde.
+
+-- Tek kaynak: config_json (jsonb). Analyzer YAML dosyası Uygula anında buradan üretilir;
+-- DB’de ayrı yaml_text tutulmaz (çift kayıt yok).
 
 CREATE TABLE IF NOT EXISTS env.health_score_catalog_version (
     id              bigserial PRIMARY KEY,
@@ -23,10 +22,10 @@ CREATE TABLE IF NOT EXISTS env.health_score_catalog_version (
 );
 
 COMMENT ON TABLE env.health_score_catalog_version IS
-    'Analiz konfigürasyonu sürümleri. current = uygulanan formül; retired = geçmiş (salt okunur). Satır silinmez.';
+    'Analiz konfigürasyonu sürümleri. current = uygulanan formül; retired = geçmiş (salt okunur).';
 
 COMMENT ON COLUMN env.health_score_catalog_version.id IS
-    'Sürüm PK.';
+    'Sürüm PK. method_risk / scan_run bağında catalog_version_id.';
 
 COMMENT ON COLUMN env.health_score_catalog_version.version IS
     'İnsan okunur etiket (YAML version alanı, örn. health-v1.3).';
@@ -35,16 +34,16 @@ COMMENT ON COLUMN env.health_score_catalog_version.status IS
     'current | retired. Aynı anda en fazla bir current (partial unique).';
 
 COMMENT ON COLUMN env.health_score_catalog_version.config_json IS
-    'Tek kaynak snapshot (jsonb): priority_weights, aggregation, bands, rules[]. Analyzer DB current okur; jar yalnız fallback.';
+    'Tek kaynak snapshot (jsonb): priority_weights, aggregation, bands, rules[]. Uygula’da YAML dosyasına serialize edilir; analyzer o dosyayı okur.';
 
 COMMENT ON COLUMN env.health_score_catalog_version.checksum IS
-    'config_json parmak izi (formül kimliği). Geçmiş eşlemede / risk_inputs_json izinde kullanılır.';
+    'config_json parmak izi. Tarama kaydına yazılır (hangi içerikle tarandı).';
 
 COMMENT ON COLUMN env.health_score_catalog_version.notes IS
     'Uygula notu (opsiyonel).';
 
 COMMENT ON COLUMN env.health_score_catalog_version.applied_at IS
-    'Bu satırın current olduğu an. Immutable; UI geçmiş listesi ve scan-start lookup buna göre.';
+    'Uygulandığı an. Immutable; UI geçmiş listesi bu kolona göre sıralar.';
 
 COMMENT ON COLUMN env.health_score_catalog_version.create_date IS
     'Satırın DB’ye yazıldığı an (audit).';
@@ -68,3 +67,77 @@ CREATE INDEX IF NOT EXISTS ix_health_score_catalog_applied_at
 
 CREATE INDEX IF NOT EXISTS ix_health_score_catalog_version_label
     ON env.health_score_catalog_version (version);
+
+
+-- ---------------------------------------------------------------------------
+-- Bağlar (ALTER) — mevcut skor / tarama tabloları
+-- ---------------------------------------------------------------------------
+-- Tercih: tarama düzeyinde bağ (bir tarama = bir formül).
+-- method_risk_analyze zaten scan_run_id ile exception_scan_run’a bağlı;
+-- formül bilgisini scan_run’a yazmak satır başına tekrar etmez.
+
+ALTER TABLE env.exception_scan_run
+    ADD COLUMN IF NOT EXISTS catalog_version_id bigint;
+
+ALTER TABLE env.exception_scan_run
+    ADD COLUMN IF NOT EXISTS catalog_checksum text;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+          FROM pg_constraint
+         WHERE conname = 'fk_exception_scan_run_catalog_version'
+    ) THEN
+        ALTER TABLE env.exception_scan_run
+            ADD CONSTRAINT fk_exception_scan_run_catalog_version
+            FOREIGN KEY (catalog_version_id)
+            REFERENCES env.health_score_catalog_version (id)
+            ON DELETE SET NULL;
+    END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS ix_exception_scan_run_catalog_version
+    ON env.exception_scan_run (catalog_version_id)
+    WHERE (catalog_version_id IS NOT NULL);
+
+COMMENT ON COLUMN env.exception_scan_run.catalog_version_id IS
+    'Bu taramada kullanılan analiz konfigürasyonu (env.health_score_catalog_version.id). Eski taramalar NULL kalabilir.';
+
+COMMENT ON COLUMN env.exception_scan_run.catalog_checksum IS
+    'Tarama anındaki katalog parmak izi (denormalize; sürüm satırı retired olsa bile iz kalır).';
+
+
+-- İsteğe bağlı denormalize: metod satırında da version id (rapor / ad-hoc SQL kolaylığı).
+-- FK zorunlu değil; scan_run üzerinden join yeterli. Phase 1’de açılabilir.
+
+ALTER TABLE env.method_risk_analyze
+    ADD COLUMN IF NOT EXISTS catalog_version_id bigint;
+
+ALTER TABLE env.method_risk_analyze
+    ADD COLUMN IF NOT EXISTS catalog_checksum text;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+          FROM pg_constraint
+         WHERE conname = 'fk_method_risk_analyze_catalog_version'
+    ) THEN
+        ALTER TABLE env.method_risk_analyze
+            ADD CONSTRAINT fk_method_risk_analyze_catalog_version
+            FOREIGN KEY (catalog_version_id)
+            REFERENCES env.health_score_catalog_version (id)
+            ON DELETE SET NULL;
+    END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS ix_method_risk_analyze_catalog_version
+    ON env.method_risk_analyze (catalog_version_id)
+    WHERE (catalog_version_id IS NOT NULL);
+
+COMMENT ON COLUMN env.method_risk_analyze.catalog_version_id IS
+    'Skoru üreten konfig sürümü. Genelde scan_run.catalog_version_id ile aynı; denormalize kolaylık.';
+
+COMMENT ON COLUMN env.method_risk_analyze.catalog_checksum IS
+    'Skoru üreten katalog parmak izi (denormalize).';

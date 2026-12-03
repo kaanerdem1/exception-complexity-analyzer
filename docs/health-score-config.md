@@ -20,7 +20,7 @@ Hedef akış:
         → Katalog sağlığı / servis detayı yeni puanları gösterir
 ```
 
-**Kısıt:** Başka tabloya kolon eklenmez (`method_risk_analyze`, `exception_scan_run` ALTER yok).  
+**Tarama↔config bağı:** `exception_scan_run` (+ isteğe `method_risk_analyze`) üzerinde `catalog_version_id` / `catalog_checksum` (`sql/health_score_catalog_version.sql`).  
 Kapılar (§0) kapanmadan kod yazılmaz.
 
 ---
@@ -32,7 +32,7 @@ Kapılar (§0) kapanmadan kod yazılmaz.
 | 1 | Uygula | Tam snapshot; UI’da görünmeyen alanlar korunur. Yeni `current`, eskisi `retired`. Silme yok. `applied_at` immutable. |
 | 2 | `enabled` | Snapshot’ta kalır. Analyzer skorda yalnız `enabled != false` kuralları kullanır; PMD XML aynı. |
 | 3 | `bands` | Snapshot’ta durur. Phase 1’de Inventory pasta eşikleri sabitse UI bantları **kilitli / uyarı**. Weight/tavan/ceza düzenlenir. |
-| 4 | Tarama↔config | Başka tabloya kolon yok. Scan **start** + immutable `applied_at` lookup (§3.3). İsteğe bağlı iz: mevcut `risk_inputs_json` içine version/checksum/source. |
+| 4 | Tarama↔config | `exception_scan_run.catalog_version_id` + `catalog_checksum` (zorunlu yazım). İsteğe `method_risk_analyze` denormalize. Pin + immutable `applied_at` durur. |
 | 5 | Analyzer kaynak | Tarama başında DB `current`; yoksa jar + log (`jar-fallback`). |
 | 6 | Draft | Taramaya girmez. Yalnız `current`. |
 | 7 | PMD XML | Phase 1 dışı (“ne bulunur” değişmez). |
@@ -48,7 +48,7 @@ Kapılar (§0) kapanmadan kod yazılmaz.
 4. **Analyzer:** Classpath YAML yerine (öncelik) DB `current`; jar fallback.
 5. **PMD XML:** Phase 1 dokunulmaz (pricing önce).
 6. **Normalize rule/globals tabloları:** Yok.
-7. **`method_risk_analyze.catalog_version` kolonu:** Yok (DDL yok).
+7. **Tarama bağı:** `exception_scan_run` (+ isteğe `method_risk_analyze`) `catalog_version_id` / `catalog_checksum` — `sql/health_score_catalog_version.sql`.
 
 ---
 
@@ -144,33 +144,22 @@ Kısıtlar:
 | `aggregation` | UI yok | **zorunlu** | evet |
 | `aliases`, `signal`, `concept`, `scope`, `kind`, `scale`, `skip_on_record` | UI yok | **kaybolmamalı** | evet |
 
-### 3.3 Tarama↔config bağı (DDL yok)
+### 3.3 Tarama↔config bağı
 
-`method_risk_analyze` / `scan_run` üzerine catalog kolonu **eklenmez**.
+DDL: `sql/health_score_catalog_version.sql`
+
+| Kolon | Tablo | Anlam |
+|-------|--------|--------|
+| `catalog_version_id` | `exception_scan_run` (zorunlu yazım) | Bu taramada pin’lenen config `id` |
+| `catalog_checksum` | `exception_scan_run` | Tarama anı parmak izi |
+| aynı iki kolon | `method_risk_analyze` (denormalize, Phase 1 açık) | Satır bazlı kolay join; genelde scan_run ile aynı |
 
 | Senaryo | Çözüm |
 |---------|--------|
-| Aynı günde çok Uygula | `applied_at` timestamp; `applied_at <= T` → max |
-| Tarama ortasında Uygula | Analyzer **tarama başında** current pin; çalışan tarama değişmez. Lookup = **scan start** |
-| Saat / bitiş kayması | UTC (veya tek TZ); `finished_at` kullanılmaz |
-| Silme / `applied_at` düzeltme | Yasak; yanlışlık → yeni Uygula |
-| Jar fallback | Log; config satırı yoksa kaynak = jar |
-
-Kanonik lookup:
-
-```text
-T = exception_scan_run started_at (metot → scan_run_id)
-config = applied_at <= T order by applied_at desc, id desc limit 1
-yoksa → jar-fallback
-```
-
-**Önerilen (DDL yok):** `risk_inputs_json` içine:
-
-```json
-"catalogVersion": "health-v1.3",
-"catalogChecksum": "…",
-"catalogSource": "db-current" | "jar-fallback"
-```
+| Aynı günde çok Uygula | Tarama kaydındaki `catalog_version_id` net |
+| Tarama ortasında Uygula | Analyzer **tarama başında** current pin; `scan_run`’a o id yazılır |
+| Silme / `applied_at` düzeltme | Config satırı silinmez; `applied_at` immutable |
+| Jar fallback | `catalog_version_id` NULL + log; isteğe `risk_inputs_json.catalogSource=jar-fallback` |
 
 ### 3.4 Uygula sözleşmesi
 
@@ -186,10 +175,10 @@ yoksa → jar-fallback
 2. Yoksa jar + uyarı  
 3. Pin bitene kadar  
 4. `enabled: false` skordan çıkar  
-5. `risk_inputs_json` iz alanları (önerilir)  
+5. `exception_scan_run` (+ method_risk) `catalog_version_id` / `catalog_checksum` yaz  
 6. Draft okunmaz; jar overwrite yok  
 
-Okuma yolu tercihi: doğrudan DB (scanner zaten inventory DB kullanıyorsa) veya path/API; Phase 1’de hangisi seçilirse dokümante edilir. Classpath yalnız fallback.
+Okuma: Phase 1 doğrudan DB `current`. Classpath yalnız fallback.
 
 XML Phase 1 dışı.
 
@@ -296,7 +285,8 @@ Sıra: Backend → Analyzer → UI.
 - [ ] DB `current` + pin  
 - [ ] Jar fallback + log  
 - [ ] `enabled: false` skordan çıkar  
-- [ ] `risk_inputs_json` catalog iz (DDL yok)  
+- [ ] `scan_run` / `method_risk` catalog_version_id + checksum yaz  
+
 - [ ] (Phase 3) measurement + rescore  
 - [ ] Test: aynı metrik, farklı weight → beklenen skor  
 
@@ -314,7 +304,6 @@ Sıra: Backend → Analyzer → UI.
 
 ### Bilinçli dışarıda
 
-- Başka tabloya catalog kolonu  
 - Inventory’de ikinci skor motoru  
 - Jar YAML overwrite  
 - Draft’ı taramaya vermek  
@@ -325,4 +314,4 @@ Sıra: Backend → Analyzer → UI.
 
 ## 8. Tek cümlelik özet
 
-**Tek versioned tablo + tam `config_json`; Uygula → sonraki tarama. Başka tabloya kolon yok; geçmiş = scan start + immutable `applied_at` (+ JSON iz). Analyzer DB `current` okur. Kapılar kapanmadan kod yok. Rescore hızı Phase 3 measurement ile gelir.**
+**Tek versioned tablo + tam `config_json`; Uygula → sonraki tarama. Hangi formül = `scan_run.catalog_version_id`. Analyzer DB `current` okur. Kapılar kapanmadan kod yok. Rescore hızı Phase 3 measurement ile gelir.**
