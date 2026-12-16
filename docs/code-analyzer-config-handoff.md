@@ -2,7 +2,55 @@
 
 Bu dosya **iki agent / iki repo** için tek sözleşmedir. Inventory: `docs/code-analyzer-jar-config-e2e.md` ile aynı akış. Eski `health_score_catalog_version` ve dosyadan YAML **kullanılmıyor**.
 
-**Son güncelleme:** analyzer branch `cursor/code-analyzer-config-align-8842` — DB okuma + `config_id` yazımı implementasyonu bu repoda.
+**Kaynak kod:** `main` (`71b6766+`). Feature branch kullanılmıyor.
+
+---
+
+## Soru–cevap (Inventory’nin 19 maddesi)
+
+### A) Config okuma (DB)
+
+| # | Soru | Cevap |
+|---|------|--------|
+| **A1** | Config şu an nereden yükleniyor? | **Tarama sırasında (öncelik):** DB `env.code_analyzer_config` (`CodeAnalyzerConfigLoader`, `ScannerApp` → `PostgresExporter.openHealthScoreScanContext()`). **Yedek:** classpath `/config/health-score-catalog.yaml` (`HealthScoreCatalog.loadDefault()`). Eski `health_score_catalog_version` / disk YAML override **yok**. |
+| **A2** | `code_analyzer_config` okuma kodu / SQL? | `src/main/java/com/scanner/exception/db/CodeAnalyzerConfigLoader.java` — global: `is_active AND artifact_id IS NULL ORDER BY id DESC LIMIT 1`; jar: `is_active AND artifact_id IS NOT NULL`. |
+| **A3** | Global vs jar seçimi? | `HealthScoreScanContext` + `PmdFileMetricsBuilder.buildMethod`: `fqcn = package + "." + class` → `PostgresExporter.lookupArtifactIdByFqcn` → aktif jar satırı varsa o `config_json`, yoksa global (`CodeAnalyzerCatalogBundle.engineForArtifact`). |
+| **A4** | `artifact_id NULL` = global uyumlu mu? | **Evet**, Inventory DDL ile aynı. Analyzer jar map’i yalnız `artifact_id IS NOT NULL` satırlardan kurulur. |
+
+### B) `config_json` sözleşmesi
+
+| # | Soru | Cevap |
+|---|------|--------|
+| **B5** | Canonical örnek? | Tam motor: `src/main/resources/config/health-score-catalog.yaml`. DB smoke: `docs/fixtures/code-analyzer-config-golden.json` (tek kural örnek; prod için **tüm kurallar** yaml ile aynı set). |
+| **B6** | Zorunlu üst alanlar? | Skor için: `version`, `priority_weights`, `aggregation`, `rules`. `bands` snapshot’ta kalabilir — **parser okumaz**. Başka zorunlu üst alan yok. |
+| **B7** | `rules[]` alanları / isimlendirme? | Zorunlu: `id`. Metrik: `signal`, `metric_max` veya `metricMax`, `overflow_max` veya `overflowMax`. `enabled: false` → weight 0. Detay: `HealthScoreCatalog.readRule` / `parseFromMap`. |
+| **B8** | `priority_weights` aralığı? | Tam sayı çarpan (10/6/3/1); 0–1 normalize **değil**. |
+| **B9** | `aggregation.w1/w2`? | Bağımsız tam sayı; toplam 100 **şart değil** (varsayılan 50/50). `drill_worst_*` opsiyonel (3/5). |
+| **B10** | `bands` key isimleri? | Parser **kullanmaz**. Skor bantları sabit: `HealthScoreEngine.qualityBand` / `complexityBand` (90/75/50/25 ve 24/49/74/89). YAML: `cok_iyi`, `complexity_reported`; Inventory camel fark etmez (şimdilik). |
+| **B11** | Inventory örnek JSON deserialize? | **Evet:** `HealthScoreCatalog.parseJson`. Smoke için golden veya Inventory `snapshotToConfigJson` çıktısı; **tam skor parity** için tüm kurallar + `penalty`/`scale` violation kurallarında gerekli. |
+
+### C) Yazım (`camr`)
+
+| # | Soru | Cevap |
+|---|------|--------|
+| **C12** | `config_id` yazılıyor mu? | **Evet** (kolon varsa): `PostgresExporter.insertMethodRisks` ← `MethodMetric.codeAnalyzerConfigId()` — **metot başına**, jar/global seçimine göre. |
+| **C13** | `artifact_id` on `camr`? | **Evet** (kolon varsa): skor anı `java_class.artifact_id` (`MethodMetric.scoringArtifactId()`). `java_method_id` insert sonrası DbMatcher ile; artifact skor anında FQCN lookup (eşleşme yoksa null → global config). |
+| **C14** | Eksik iş listesi? | Bkz. §7 checklist. Rescore / measurement / `bands` DB’den — **sonra**. |
+
+### D) Uyumluluk / diff
+
+| # | Soru | Cevap |
+|---|------|--------|
+| **D15** | Inventory vs parser farkları? | Bkz. §4 tablo: `metricMax` (parser OK), `bands` (ignore), kural sayısı (kritik), `complexity` vs `complexity_reported` isim. |
+| **D16** | Golden JSON yolu? | `docs/fixtures/code-analyzer-config-golden.json` — Inventory apply sonrası **tam liste** ile genişletilmeli. |
+
+### E) Test & operasyon
+
+| # | Soru | Cevap |
+|---|------|--------|
+| **E17** | Lokal test? | DB’ye global (+ isteğe jar) aktif satır seed → `db.enabled=true`, `complexity.enabled=true` → tarama → `SELECT config_id, artifact_id FROM env.code_analyzer_method_result WHERE scan_run_id=?`. |
+| **E18** | Config yokken? | Log + classpath `health-score-catalog.yaml`; `config_id` = 0 / NULL. Fail-fast **yok** (isterseniz Phase 2). |
+| **E19** | Config değişti, tarama yok? | Analyzer işi yok; `camr` eski `config_id` kalır. Inventory uyarı + kullanıcı tarama başlatır. |
 
 ---
 
@@ -11,56 +59,34 @@ Bu dosya **iki agent / iki repo** için tek sözleşmedir. Inventory: `docs/code
 | Konu | Karar |
 |------|--------|
 | Config tablosu | `env.code_analyzer_config` |
-| Global | `is_active = true` AND `artifact_id IS NULL` (en fazla bir satır — partial unique index) |
-| Jar override | `is_active = true` AND `artifact_id = ?` (her jar için en fazla bir aktif satır) |
-| Uygula | Eski aktif → `is_active = false`; yeni satır insert |
-| Jar sapması | **Ayrı satır**; tek `config_json` içinde `artifact_overrides` **yok** |
+| Global | `is_active = true` AND `artifact_id IS NULL` |
+| Jar override | `is_active = true` AND `artifact_id = ?` — **ayrı satır**, `artifact_overrides` JSON anahtarı **yok** |
+| Uygula | Eski aktif → `is_active = false`; yeni insert |
 | Skor motoru | Yalnız analyzer |
-| Config değişince | **Yeniden tarama** gerekir (rescore sonra) |
+| Config değişince | **Yeniden tarama** (rescore sonra) |
 
 ---
 
-## 2. Inventory API (yazan taraf)
+## 2. Inventory API
 
-Base: `/api/code-analyzer-config`
-
-- `GET /active?artifactId=art-356`
-- `GET /history?artifactId=...`
-- `POST /apply` → `personId`, `artifactIds[]`, `snapshot` (camelCase UI)
-
-Kaynak: `System-Inventory-Backend` — `codeAnalyzerConfigService.ts`, `codeAnalyzerConfigJson.ts`.
+Base: `/api/code-analyzer-config` — `GET /active`, `GET /history`, `POST /apply`  
+Backend: `codeAnalyzerConfigService.ts`, `codeAnalyzerConfigJson.ts`.
 
 ---
 
-## 3. Analyzer: config okuma (implementasyon)
+## 3. Analyzer kod haritası
 
-**Sınıf:** `com.scanner.exception.db.CodeAnalyzerConfigLoader`  
-**Açılış:** `PostgresExporter.openHealthScoreScanContext()` — tarama öncesi `ScannerApp` içinde try-with-resources.
+| Bileşen | Dosya |
+|---------|--------|
+| DB yükleme | `src/main/java/com/scanner/exception/db/CodeAnalyzerConfigLoader.java` |
+| Tarama bağlamı | `src/main/java/com/scanner/complexity/HealthScoreScanContext.java` |
+| Bundle / jar map | `src/main/java/com/scanner/complexity/CodeAnalyzerCatalogBundle.java` |
+| JSON parse | `src/main/java/com/scanner/complexity/HealthScoreCatalog.java` (`parseJson`, `parseFromMap`) |
+| Metot skoru | `src/main/java/com/scanner/complexity/PmdFileMetricsBuilder.java` |
+| Tarama açılışı | `src/main/java/com/scanner/exception/ScannerApp.java` (`db.enabled` → `openHealthScoreScanContext`) |
+| DB yazım | `src/main/java/com/scanner/exception/db/PostgresExporter.java` (`config_id`, `artifact_id`) |
 
-**SQL (Inventory semantiği):**
-
-```sql
--- Global
-SELECT id, config_json FROM env.code_analyzer_config
- WHERE is_active = true AND artifact_id IS NULL
- ORDER BY id DESC LIMIT 1;
-
--- Tüm aktif jar satırları
-SELECT id, artifact_id, config_json FROM env.code_analyzer_config
- WHERE is_active = true AND artifact_id IS NOT NULL;
-```
-
-**Seçim (metot skoru):**
-
-```text
-artifactId = SELECT java_class.artifact_id WHERE fqcn = ?   -- önbellekli
-if artifactId != null && aktif jar config varsa → o config
-else → global config
-```
-
-**Fallback:** Tablo yok / aktif global yok → classpath `health-score-catalog.yaml` + `config_id` yazılmaz (0/null).
-
-**Properties:**
+**Properties (`scanner.properties`):**
 
 ```properties
 db.code_analyzer.config.table=env.code_analyzer_config
@@ -71,90 +97,36 @@ db.method.similarity.table=env.code_analyzer_method_similarity
 
 ---
 
-## 4. `config_json` sözleşmesi (deserialize)
+## 4. Inventory `snapshotToConfigJson` — diff özeti
 
-**Parser:** `HealthScoreCatalog.parseJson(String)` / `parseFromMap(Map)` — SnakeYAML ile uyumlu alanlar.
-
-### Zorunlu / kullanılan
-
-| Üst seviye | Analyzer |
-|------------|----------|
-| `version` | Evet |
-| `priority_weights` | Evet (`critical`/`high`/`medium`/`low` tam sayı; 10/6/3/1) |
-| `aggregation` | `w1`, `w2` (toplam 100 şart değil); `drill_worst_classes`, `drill_worst_methods` opsiyonel (default 3/5) |
-| `rules` | Evet |
-| `bands` | **Okunmuyor** (UI/envanter için saklanır); skor bantları kodda sabit |
-
-### `rules[]` — isimlendirme
-
-| Alan | Parser kabul |
-|------|----------------|
-| `id`, `axis`, `scope`, `kind`, `concept`, `signal`, `priority`, `weight` | düz |
-| `metric_max` **veya** `metricMax` | Evet |
-| `overflow_max` **veya** `overflowMax` | Evet |
-| `skip_on_record` **veya** `skipOnRecord` | Evet |
-| `enabled: false` | Kural `weight = 0` (skordan çıkar) |
-| `aliases`, `penalty`, `scale` | YAML ile aynı |
-
-### Inventory `snapshotToConfigJson` farkları
-
-| Konu | Inventory | Analyzer | Aksiyon |
-|------|-----------|----------|---------|
-| `rules[].metricMax` | camel | `metric_max` veya `metricMax` | Mapper snake önerilir; parser ikisini okur |
-| `bands.complexity` | camel | okunmuyor | UI için kalabilir |
-| `bands.quality.cokIyi` | camel | okunmuyor | Skor etkilenmez |
-| Kural listesi | mock kısa | yaml ~110 kural | **Prod parity:** apply’da tam liste |
-| Jar | ayrı satır | ayrı satır | OK |
+| Alan | Inventory | Analyzer | Not |
+|------|-----------|----------|-----|
+| `rules[].metricMax` | camel | `metricMax` / `metric_max` | OK |
+| `bands.*` | camel keys | okunmuyor | UI only |
+| Kural adedi | mock kısa | yaml ~110 | Apply’da tam set |
+| Jar | ayrı DB satırı | ayrı DB satırı | OK |
 
 ---
 
-## 5. Yazım — `code_analyzer_method_result`
+## 5. Checklist
 
-| Kolon | Davranış |
-|-------|----------|
-| `config_id` | Kullanılan `code_analyzer_config.id` (kolon varsa) |
-| `artifact_id` | Skor anında çözülen `java_class.artifact_id` (kolon varsa; `java_method_id` ile tutarlı olmalı) |
-| `java_method_id` | Mevcut DbMatcher |
+### Analyzer (`main`)
 
----
+- [x] A1–A4, B5–B11 (parse + seçim)
+- [x] C12–C13 yazım
+- [ ] E17 pilot (Inventory + deploy ile)
+- [ ] PMD’siz rescore, measurement, bands DB’den
 
-## 6. Golden fixture
+### Inventory
 
-Dosya: `docs/fixtures/code-analyzer-config-golden.json` (repo’da; `src/test/` gitignore)  
-Kaynak: `src/main/resources/config/health-score-catalog.yaml` tam kural listesinin snake_case JSON’a çevrilmiş hali (UI apply hedefi).
-
-Kısa smoke örneği (tek kural) — bkz. fixture dosyası.
+- [ ] Faz 3 UI → Apply API
+- [ ] Mapper: tam kural listesi; isteğe snake `metric_max`
+- [ ] Katalog sağlığında `config_id` gösterimi (opsiyonel)
 
 ---
 
-## 7. Uçtan uca “done” (analyzer)
+## Inventory’ye handoff (kısa)
 
-- [x] DB’den aktif global + jar config okuma (kod)
-- [x] `config_json` deserialize (camel/snake + `enabled`)
-- [x] Metot skorunda jar seçimi (`fqcn` → `artifact_id`)
-- [x] `camr.config_id` (+ isteğe `artifact_id`) yazımı
-- [ ] Inventory deploy + UI Apply + pilot tarama doğrulama
-- [ ] `bands` Inventory’den skora bağlama (Phase sonra)
-- [ ] PMD’siz rescore (Phase sonra)
-
----
-
-## 8. Pilot test
-
-1. Inventory: global Apply → `G = id`
-2. Jar `artifact_id = 356`: jar Apply → `J = id`
-3. Analyzer properties + deploy
-4. Repo taraması
-5. SQL: `java_class.artifact_id = 356` metotlarında `config_id = J`, diğerlerinde `G`
-6. Jar’da farklı `CyclomaticComplexity.weight` → tarama sonrası skor farkı
-
-Config Apply sonrası tarama yoksa eski `config_id` — beklenen.
-
----
-
-## Inventory’ye handoff (özet)
-
-1. **Golden:** `src/test/resources/fixtures/code-analyzer-config-golden.json` + tam kural listesi parity (`mockCatalog.ts` ↔ yaml).
-2. **Mapper:** DB’ye yazarken `metric_max`/`overflow_max` snake; `globals.version` → kök `version`; jar = ayrı apply satırı.
-3. **Analyzer sıra:** Bu branch merge → deploy → Inventory Faz 3 API bağla → pilot jar test.
-4. **Sizin deploy sonrası:** `GET /active` ile dönen `config_json` ile golden karşılaştırma smoke testi.
+1. Bu dosyadaki **§Soru–cevap** = 19 maddenin cevabı.  
+2. Golden: `docs/fixtures/code-analyzer-config-golden.json` + **tam kurallar**.  
+3. Deploy sonrası: Apply → tarama → `camr.config_id` doğrula.
