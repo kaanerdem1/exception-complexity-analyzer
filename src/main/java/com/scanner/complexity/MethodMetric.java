@@ -68,7 +68,9 @@ public record MethodMetric(
         /** {@code env.code_analyzer_config.id} ile skorlandı; 0 = classpath yedek. */
         long codeAnalyzerConfigId,
         /** Skor anında {@code java_class.artifact_id}; envanter eşleşmesi yoksa null. */
-        Long scoringArtifactId) {
+        Long scoringArtifactId,
+        /** {@link HealthScoreMeasurement}; boşsa DB'ye yazılmaz. */
+        String rescoreMeasurementJson) {
 
     public MethodMetric {
         halstead = halstead == null ? HalsteadMetrics.EMPTY : halstead;
@@ -80,6 +82,7 @@ public record MethodMetric(
         structuralHash = structuralHash == null ? "" : structuralHash;
         returnType = returnType == null ? "" : returnType;
         qualityInputsJson = qualityInputsJson == null || qualityInputsJson.isBlank() ? "{}" : qualityInputsJson;
+        rescoreMeasurementJson = rescoreMeasurementJson == null ? "" : rescoreMeasurementJson;
     }
 
     MethodMetric withImputed(boolean imputed) {
@@ -90,7 +93,8 @@ public record MethodMetric(
                 maxBooleanOperatorsInCondition, maxNestingDepth, parameterCount, godMethod, riskScore, riskLevel,
                 riskFactors, riskBreakdown, halstead, exceptionSmells, codeSmells, methodHash, analysisReused,
                 accessedFieldNames, bodyHash, structuralHash, npathComplexity, ncssCount, imputed,
-                qualityScore, excludedFromHealthScore, qualityInputsJson, codeAnalyzerConfigId, scoringArtifactId);
+                qualityScore, excludedFromHealthScore, qualityInputsJson, codeAnalyzerConfigId, scoringArtifactId,
+                rescoreMeasurementJson);
     }
 
     /** EXACT_STRUCTURE duplicate gruplama: dönüş tipi + imza (parametre tipleri). */
@@ -136,6 +140,6 @@ public record MethodMetric(
                 maxBooleanOperatorsInCondition, maxNestingDepth, parameterCount, godMethod, riskScore, riskLevel,
                 riskFactors, riskBreakdown, HalsteadMetrics.EMPTY, List.of(), List.of(), "", false, List.of(),
                 bodyHash == null ? "" : bodyHash, structuralHash == null ? "" : structuralHash, npathComplexity,
-                ncssCount, false, 0, false, "{}", 0L, null);
+                ncssCount, false, 0, false, "{}", 0L, null, "");
     }
 }

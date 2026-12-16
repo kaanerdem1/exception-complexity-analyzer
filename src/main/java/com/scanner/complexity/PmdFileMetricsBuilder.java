@@ -398,7 +398,12 @@ final class PmdFileMetricsBuilder {
             double quality = health.quality();
             String qualityInputs = health.qualityInputsJson();
             boolean excluded = trivialBody;
-            if (reuse && !previous.metricsImputed()) {
+            String catalogSource = configId > 0 ? "db" : "classpath";
+            String measurementJson = HealthScoreMeasurement.toJson(
+                    signals, hits, omitted, trivialBody, configId, catalogSource);
+            boolean reuseScores = reuse && !previous.metricsImputed()
+                    && previous.codeAnalyzerConfigId() == configId;
+            if (reuseScores) {
                 complexity = previous.riskScore();
                 level = previous.riskLevel();
                 factors = previous.riskFactors();
@@ -415,7 +420,7 @@ final class PmdFileMetricsBuilder {
                     0, 0, counted.maxBooleanOperatorsInCondition(), counted.maxNestingDepth(), arity, god,
                     complexity, level, factors, null, HalsteadMetrics.EMPTY, List.of(), List.of(), methodHash, reuse, List.of(),
                     bodyHash, structuralOut, npath, ncss, !omitted.isEmpty(), quality, excluded, qualityInputs,
-                    configId, artifactId);
+                    configId, artifactId, measurementJson);
         } catch (VirtualMachineError e) {
             recordMethodMetricFailure(methodLevelErrors, relativePath, className, signature, start, end, e);
             return failedMethodStub(sourceText, name, kind, signature, returnType(exec), start, end, physical, arity,
@@ -477,7 +482,7 @@ final class PmdFileMetricsBuilder {
                 arity,
                 false, 0, null, factors, null,
                 HalsteadMetrics.EMPTY, List.of(), List.of(),
-                methodHash, reuse, List.of(), bodyHash, structuralOut, 0, 0, true, 0, true, "{}", 0L, null);
+                methodHash, reuse, List.of(), bodyHash, structuralOut, 0, 0, true, 0, true, "{}", 0L, null, "");
     }
 
     private static String cycloFactor(int cyclo) {
@@ -557,7 +562,7 @@ final class PmdFileMetricsBuilder {
         return new MethodMetric(name, kind, signature, returnType(exec), start, end, 1, physical, loc,
                 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, arity, false, 0.0, RiskLevel.LOW,
                 List.of("excludedFromHealthScore=true"), null, HalsteadMetrics.EMPTY, List.of(), List.of(),
-                methodHash, reuse, List.of(), bodyHash, structuralOut, 1, loc, false, 100, true, "{}", 0L, null);
+                methodHash, reuse, List.of(), bodyHash, structuralOut, 1, loc, false, 100, true, "{}", 0L, null, "");
     }
 
     /** PMD ihlali ile AST sayısından büyük olan. Skor ve tablo aynı adedi kullanır. */

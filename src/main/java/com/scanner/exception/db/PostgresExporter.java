@@ -121,6 +121,11 @@ public final class PostgresExporter implements DbCatalog, AutoCloseable {
         }
     }
 
+    /** Aktif DB config ile bir {@code scan_run_id} satırlarını PMD'siz yeniden puanlar. */
+    public CodeAnalyzerRescore.Result rescoreScanRun(long scanRunId) throws SQLException {
+        return CodeAnalyzerRescore.run(con, db, scanRunId);
+    }
+
     /** Tarama başı DB config + thread-local skor bağlamı. */
     public com.scanner.complexity.HealthScoreScanContext openHealthScoreScanContext() throws SQLException {
         com.scanner.complexity.CodeAnalyzerCatalogBundle bundle = CodeAnalyzerConfigLoader.load(con, db);

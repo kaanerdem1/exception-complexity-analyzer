@@ -387,6 +387,10 @@ public final class AnalysisReportJsonWriter {
         w.endObject();
         writeStringList(w, "riskFactors", m.riskFactors());
         writeComplexityLines(w, m.riskFactors());
+        if (m.rescoreMeasurementJson() != null && !m.rescoreMeasurementJson().isBlank()) {
+            w.name(HealthScoreMeasurement.RISK_INPUTS_KEY);
+            w.jsonValue(m.rescoreMeasurementJson());
+        }
         w.endObject();
     }
 

@@ -82,6 +82,7 @@ public final class ScannerApp {
             "  --ebml               Ekran/popup/region (.ebml), Jasper rapor (.dsxml) ve process (processdefinition.xml) tanımlarını da bul",
             "  --complexity         Taramadan sonra her repoda kod karmaşıklığı analizi yap (complexity.* ayarları)",
             "                       (--class verilmezse sadece bu envanter çıkarılır)",
+            "  --rescore-scan-run-id <id>  PMD yok: verilen scan_run için camr skorlarını DB config ile yeniden hesapla (db.enabled)",
             "  --out <klasör>       Raporların yazılacağı klasör",
             "  --threads <n>        Aynı anda ayrıştırılacak repo sayısı (varsayılan 4; bellek yetmezse düşürün)",
             "  --git-threads <n>    Aynı anda klonlanacak/güncellenecek repo sayısı (varsayılan 8)",
@@ -120,7 +121,26 @@ public final class ScannerApp {
         }
         if (java.nio.file.Files.exists(cfgPath)) log("Ayar dosyası: " + cfgPath.toAbsolutePath());
         Config cfg = Config.load(cfgPath, parsed.overrides);
+        String rescoreRun = parsed.overrides.getProperty("rescore.scan_run_id");
+        if (rescoreRun != null && !rescoreRun.isBlank()) {
+            runRescore(cfg, Long.parseLong(rescoreRun.trim()));
+            return;
+        }
         scan(cfg, cfg.outputDir.resolve(new SimpleDateFormat("yyyyMMdd_HHmm").format(new Date())));
+    }
+
+    private static void runRescore(Config cfg, long scanRunId) throws Exception {
+        if (!cfg.db.enabled) {
+            throw new IllegalStateException("--rescore-scan-run-id için db.enabled=true gerekli");
+        }
+        try (com.scanner.exception.db.PostgresExporter pg = new com.scanner.exception.db.PostgresExporter(cfg)) {
+            com.scanner.exception.db.CodeAnalyzerRescore.Result r = pg.rescoreScanRun(scanRunId);
+            log("Rescore tamamlandı: scan_run_id=" + scanRunId + ", güncellenen=" + r.updated()
+                    + ", eksik ölçüm=" + r.skippedIncomplete() + ", ölçülemedi=" + r.skippedImputed());
+            for (String w : r.warnings()) {
+                log(w);
+            }
+        }
     }
 
     /**
@@ -183,6 +203,10 @@ public final class ScannerApp {
                     break;
                 case "--complexity":
                     overrides.setProperty("complexity.enabled", "true");
+                    break;
+                case "--rescore-scan-run-id":
+                    overrides.setProperty("rescore.scan_run_id", value(args, ++i, a));
+                    overrides.setProperty("db.enabled", "true");
                     break;
                 case "--lenient":
                     overrides.setProperty("match.lenient", "true");

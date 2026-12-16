@@ -29,7 +29,7 @@ Bu dosya **System-Inventory-UI** (ve UI’ya bağlı Backend sözleşmesi) için
 
 ### Normal akış (pricing-only değişiklik)
 
-Önerilen ürün kararı (plan):
+**Kilitli ürün kararı (plan onaylandı):**
 
 1. Kullanıcı **Uygula** → Backend `POST /api/code-analyzer-config/apply`.
 2. Backend başarılıysa **rescore job** tetikler (analyzer; UI doğrudan analyzer’a gitmez).
@@ -46,7 +46,7 @@ Bu dosya **System-Inventory-UI** (ve UI’ya bağlı Backend sözleşmesi) için
 
 ### Tam tarama gerekir (Apply diff — yeni kural veya detection)
 
-Önerilen: Backend Apply diff’inde **yeni `rules[].id`** (veya ruleset sürümü) varsa rescore **başlatılmasın** veya UI’ya `requiresFullScan: true` dönsün.
+Backend Apply diff’inde **yeni `rules[].id`** (veya ruleset sürümü) varsa rescore **başlatılmaz**; UI’ya `requiresFullScan: true` döner.
 
 UI:
 
