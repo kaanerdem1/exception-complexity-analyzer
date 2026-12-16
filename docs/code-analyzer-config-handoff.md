@@ -50,7 +50,7 @@ Bu dosya **iki agent / iki repo** için tek sözleşmedir. Inventory: `docs/code
 |---|------|--------|
 | **E17** | Lokal test? | DB’ye global (+ isteğe jar) aktif satır seed → `db.enabled=true`, `complexity.enabled=true` → tarama → `SELECT config_id, artifact_id FROM env.code_analyzer_method_result WHERE scan_run_id=?`. |
 | **E18** | Config yokken? | Log + classpath `health-score-catalog.yaml`; `config_id` = 0 / NULL. Fail-fast **yok** (isterseniz Phase 2). |
-| **E19** | Config değişti, tarama yok? | **Pricing-only:** Inventory analyzer **rescore** tetikler (son UI `scan_run_id`). **Yeni kural / detection:** rescore yok; tam analiz. Measurement eksik satırlar skip. |
+| **E19** | Config değişti, tarama yok? | Inventory **tam tarama** kuyruğa alır (exception + `complexity.enabled`). Yeni `scan_run` + güncel `config_id`. İsteğe `--rescore-scan-run-id` yalnız hızlı test/ops. |
 
 ---
 
@@ -63,14 +63,12 @@ Bu dosya **iki agent / iki repo** için tek sözleşmedir. Inventory: `docs/code
 | Jar override | `is_active = true` AND `artifact_id = ?` — **ayrı satır**, `artifact_overrides` JSON anahtarı **yok** |
 | Uygula | Eski aktif → `is_active = false`; yeni insert |
 | Skor motoru | Yalnız analyzer |
-| Config değişince (pricing-only) | **PMD’siz rescore** — UI’nın gösterdiği son `scan_run_id` |
-| Config değişince (yeni kural / detection) | Rescore yok; **tam analiz** |
-| Apply yarışı | Son Apply’nin `config_id` kazanır; önceki rescore iptal veya yerini yeni job alır |
-| Eksik measurement | Satır skip + sayaç; UI banner |
+| Config değişince (Apply) | **Yeniden tam tarama** — exception akışının ardından karmaşıklık/PMD (mevcut `ScannerApp` düzeni). Ayrı rescore hattı **ürün varsayılanı değil** (sık olmayan iş; tek deploy). |
+| Jar config | Aynı: Apply sonrası **git/repo tara → PMD → ölçüm → skor**; jar yalnızca skor anında `artifact_id` + config satırı ile seçilir. |
 | `bands` | UI snapshot; motor sabit eşik (Phase C) |
-| Artifact eşleşmedi | Job özeti uyarı + sayı |
+| Artifact eşleşmedi | Tarama özeti / log uyarısı |
 
-Detay: `docs/inventory-ui-agent-handoff.md`. Plan kararları **2026-12-16** kilitlendi.
+**2026-12-16 (güncelleme):** Operasyonel sadeleştirme — Inventory Apply → **complexity taraması tetikle**; `--rescore-scan-run-id` kodda kalır (ops/test), ana yol değil. UI: `docs/inventory-ui-agent-handoff.md`.
 
 ---
 

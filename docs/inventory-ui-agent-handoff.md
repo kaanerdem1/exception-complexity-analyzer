@@ -8,8 +8,8 @@ Bu dosya **System-Inventory-UI** (ve UI’ya bağlı Backend sözleşmesi) için
 ## UI’nin bilmesi gereken ürün özeti
 
 1. **Tespit (PMD)** kod değişince veya yeni kural/ruleset gerektiğinde — uzun süren iş.
-2. **Puanlama (config)** ağırlık / aç-kapa / jar override — **Uygula** sonrası hedef: **PMD’siz rescore** (analyzer job). UI kullanıcıya “dosyalar yeniden taranıyor” **dememeli** (pricing-only ise).
-3. Ekranda görünen karmaşıklık sonuçları **tek bir `scan_run_id`** (son tarama) ile gelir. Config sonrası skor güncellemesi de **önce bu run** için planlandı; geçmiş run ekranlarda yoksa UI onları güncellemeyi umursamaz.
+2. **Puanlama (config)** — **Uygula** sonrası ürün yolu: **yeniden tam analiz** (git/repo + PMD + skor). Exception taramasının peşinde karmaşıklık zaten aynı JAR’da çalışıyor; ayrı “sadece rescore” modu **varsayılan değil** (config sık değişir, modüler iki servis yok).
+3. Apply bitince yeni bir **`scan_run_id`** oluşur; UI sonuçları bu run’a geçer. Kullanıcıya *“Analiz yenileniyor (kod taranıyor)”* benzeri durum doğru ve beklenen.
 
 ---
 
@@ -27,39 +27,22 @@ Bu dosya **System-Inventory-UI** (ve UI’ya bağlı Backend sözleşmesi) için
 
 ## Uygula (Apply) — UI davranışı
 
-### Normal akış (pricing-only değişiklik)
+### Normal akış (Uygula — tüm config değişiklikleri)
 
-**Kilitli ürün kararı (plan onaylandı):**
+**Kilitli ürün kararı (2026-12-16, sadeleştirme):**
 
-1. Kullanıcı **Uygula** → Backend `POST /api/code-analyzer-config/apply`.
-2. Backend başarılıysa **rescore job** tetikler (analyzer; UI doğrudan analyzer’a gitmez).
+1. Kullanıcı **Uygula** → Backend `POST /api/code-analyzer-config/apply` → yeni aktif `config_id`.
+2. Backend başarılıysa **mevcut exception/karmaşıklık tarama** job’unu kuyruğa alır (analyzer JAR, `complexity.enabled=true`, aynı repo listesi / zamanlayıcı mantığı).
 3. UI:
-   - Buton: loading / disabled.
-   - Durum alanı: *“Skorlar güncelleniyor…”* (PMD / tarama kelimesi yok).
-   - Backend’den job durumu poll veya SSE/WebSocket (Backend’in sağlayacağı endpoint):
-     - `running` → spinner + isteğe ilerleme (`updated / total / skipped`).
-     - `completed` → *“Skorlar güncellendi.”* + isteğe son `config_id`.
-     - `completed_with_warnings` → özet banner (aşağıdaki uyarılar).
-     - `failed` → hata metni + destek / tekrar dene.
+   - *“Ayarlar kaydedildi; kod analizi başlatıldı…”* (veya sırada: *“Analiz kuyrukta”*).
+   - Mevcut **scan_run** durum bileşenini yeniden kullan (running / done / failed).
+   - Bittiğinde sonuç sayfaları **yeni `scan_run_id`** ile refetch.
 
-4. **Sonuç listeleri** (repo / metot karmaşıklık): Backend aynı `scan_run_id` verisini yeniden okuyunca skorlar güncellenmiş olmalı; UI cache invalidate veya refetch **son tarama** sorgusu ile.
+**Pricing-only vs yeni kural:** UI ayrımı zorunlu değil; ikisi de tam tarama. İsteğe yeni kuralda ek bilgi: *“Yeni kural eklendi; ölçüm tam tarama ile alınacak.”*
 
-### Tam tarama gerekir (Apply diff — yeni kural veya detection)
+### Eksik ölçüm / eski satırlar
 
-Backend Apply diff’inde **yeni `rules[].id`** (veya ruleset sürümü) varsa rescore **başlatılmaz**; UI’ya `requiresFullScan: true` döner.
-
-UI:
-
-- Kırmızı/turuncu banner: *“Yeni kural eklendi veya ölçüm seti değişti. Skorlar ancak tam kod analizi sonrası güncellenir.”*
-- Birincil CTA: **Tam analiz başlat** (mevcut complexity scan akışına yönlendir).
-- İkincil: *“Yine de kaydet”* sadece config DB’ye yazıldıysa ve kullanıcı bilinçliyse (config kayıtlı ama skorlar eski — `config_id` uyarısı).
-
-### Eksik ölçüm (eski tarama satırları)
-
-Rescore job sonucu `skippedIncomplete: N` gibi bir alan beklenir.
-
-UI banner: *“N metot bu taramada yeniden puanlanamadı (eski ölçüm formatı). Bu repolar için tam analiz gerekir.”*  
-Liste: repo veya metot sayısı; sessiz bırakma **yapılmamalı** (plan kararı).
+Tam tarama sonrası `rescoreMeasurement` dolu satırlar yazılır. Eski run’lar arşivde kalır; UI **son run** gösterir.
 
 ### Artifact / jar eşleşmedi
 
@@ -98,9 +81,8 @@ Backend agent’a ilet; UI bu sözleşmeyi varsayar.
 |-----------------|-------------|
 | `GET /api/code-analyzer-config/active` | Form doldurma |
 | `GET /api/code-analyzer-config/history` | İsteğe geçmiş / audit |
-| `POST /api/code-analyzer-config/apply` | Response: `{ configId, applyType: "pricing_only" \| "requires_full_scan", rescoreJobId? }` |
-| Rescore durumu | `GET .../rescore-jobs/{id}` veya scan_run’a bağlı status: `state`, `updated`, `total`, `skippedIncomplete`, `warnings[]` |
-| Son tarama kimliği | Complexity sonuç sayfalarının kullandığı **`scan_run_id`** — rescore tetiklerken Backend bunu analyzer’a gönderir (UI ile **aynı sorgu**). |
+| `POST /api/code-analyzer-config/apply` | Response: `{ configId, scanJobId? }` — ardından **standart tarama** API’si |
+| Tarama durumu | Mevcut exception/complexity scan status (yeni `scan_run_id` when started) |
 | 403 | Yetkisiz Apply — role-gate mesajı |
 
 Analyzer endpoint’lerini UI **çağırmaz**; yalnız Backend.
@@ -129,9 +111,9 @@ Analyzer endpoint’lerini UI **çağırmaz**; yalnız Backend.
 
 ## Analyzer ile sıra
 
-1. Analyzer: measurement + rescore job (Phase A1).
-2. Backend: Apply + rescore tetik + status API (A2).
-3. **UI: bu dosyadaki Apply/durum/uyarılar (A3).**
-4. Ortak E2E: weight → Uygula → UI son tarama skoru değişir.
+1. Analyzer: tarama sırasında DB config + measurement (mevcut).
+2. Backend: Apply → **tam tarama** tetik (A2).
+3. **UI: Apply + scan durumu (A3).**
+4. E2E: weight/jar değiştir → Uygula → tarama bitsin → yeni skor + `config_id`.
 
 Sorular: analyzer repo `docs/code-analyzer-config-handoff.md` §Soru–cevap (A1–E19).
