@@ -64,7 +64,11 @@ public record MethodMetric(
         /** PDF kapsam filtresi: trivial get/set/is hem paydan hem paydadan çıkar. */
         boolean excludedFromHealthScore,
         /** quality_inputs_json. Kalite skoru ayrıca risk_inputs_json içinde durur. */
-        String qualityInputsJson) {
+        String qualityInputsJson,
+        /** {@code env.code_analyzer_config.id} ile skorlandı; 0 = classpath yedek. */
+        long codeAnalyzerConfigId,
+        /** Skor anında {@code java_class.artifact_id}; envanter eşleşmesi yoksa null. */
+        Long scoringArtifactId) {
 
     public MethodMetric {
         halstead = halstead == null ? HalsteadMetrics.EMPTY : halstead;
@@ -86,7 +90,7 @@ public record MethodMetric(
                 maxBooleanOperatorsInCondition, maxNestingDepth, parameterCount, godMethod, riskScore, riskLevel,
                 riskFactors, riskBreakdown, halstead, exceptionSmells, codeSmells, methodHash, analysisReused,
                 accessedFieldNames, bodyHash, structuralHash, npathComplexity, ncssCount, imputed,
-                qualityScore, excludedFromHealthScore, qualityInputsJson);
+                qualityScore, excludedFromHealthScore, qualityInputsJson, codeAnalyzerConfigId, scoringArtifactId);
     }
 
     /** EXACT_STRUCTURE duplicate gruplama: dönüş tipi + imza (parametre tipleri). */
@@ -132,6 +136,6 @@ public record MethodMetric(
                 maxBooleanOperatorsInCondition, maxNestingDepth, parameterCount, godMethod, riskScore, riskLevel,
                 riskFactors, riskBreakdown, HalsteadMetrics.EMPTY, List.of(), List.of(), "", false, List.of(),
                 bodyHash == null ? "" : bodyHash, structuralHash == null ? "" : structuralHash, npathComplexity,
-                ncssCount, false, 0, false, "{}");
+                ncssCount, false, 0, false, "{}", 0L, null);
     }
 }

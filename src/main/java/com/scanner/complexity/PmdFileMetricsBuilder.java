@@ -79,7 +79,7 @@ final class PmdFileMetricsBuilder {
         List<ClassMetric> classes = new ArrayList<>();
         Map<String, MethodMetric> previous = previousMethods == null ? Map.of() : previousMethods;
         for (ASTTypeDeclaration type : unit.getTypeDeclarations().toList()) {
-            addTypeAndNested(relativePath, type, typeLabel(type), sourceText, fileViolations, options,
+            addTypeAndNested(relativePath, type, typeLabel(type), packageName, sourceText, fileViolations, options,
                     riskCalculator, attachDuplicateHashes, previous, methodLevelErrors, classes);
         }
         List<MethodMetric> allMethods = classes.stream().flatMap(c -> c.methods().stream()).toList();
@@ -107,15 +107,15 @@ final class PmdFileMetricsBuilder {
 
     /** Üye, yerel ve anonim sınıflar kendi satırını alır. İsim Outer.Inner biçimindedir. */
     private static void addTypeAndNested(String relativePath, ASTTypeDeclaration type, String qualifiedName,
-                                         String sourceText, List<PmdViolationRow> fileViolations,
+                                         String packageName, String sourceText, List<PmdViolationRow> fileViolations,
                                          MetricOptions options, RiskCalculator riskCalculator,
                                          boolean attachDuplicateHashes, Map<String, MethodMetric> previousMethods,
                                          List<FileError> methodLevelErrors, List<ClassMetric> classes) {
         List<ASTTypeDeclaration> nested = directNestedTypes(type);
-        classes.add(buildType(relativePath, type, qualifiedName, nested, sourceText, fileViolations, options,
+        classes.add(buildType(relativePath, type, qualifiedName, packageName, nested, sourceText, fileViolations, options,
                 riskCalculator, attachDuplicateHashes, previousMethods, methodLevelErrors));
         for (ASTTypeDeclaration child : nested) {
-            addTypeAndNested(relativePath, child, qualifiedName + "." + typeLabel(child), sourceText,
+            addTypeAndNested(relativePath, child, qualifiedName + "." + typeLabel(child), packageName, sourceText,
                     fileViolations, options, riskCalculator, attachDuplicateHashes, previousMethods,
                     methodLevelErrors, classes);
         }
@@ -161,7 +161,7 @@ final class PmdFileMetricsBuilder {
     }
 
     private static ClassMetric buildType(String relativePath, ASTTypeDeclaration type, String qualifiedName,
-                                         List<ASTTypeDeclaration> nested, String sourceText,
+                                         String packageName, List<ASTTypeDeclaration> nested, String sourceText,
                                          List<PmdViolationRow> fileViolations,
                                          MetricOptions options, RiskCalculator riskCalculator,
                                          boolean attachDuplicateHashes, Map<String, MethodMetric> previousMethods,
@@ -171,7 +171,7 @@ final class PmdFileMetricsBuilder {
         List<PmdViolationRow> ownViolations = violationsOutsideNested(fileViolations, nested);
         for (ASTExecutableDeclaration exec : type.getOperations().toList()) {
             MethodMetric built = measureMethod(relativePath, exec, sourceText, fileViolations, options,
-                    riskCalculator, attachDuplicateHashes, className, previousMethods, methodLevelErrors);
+                    riskCalculator, attachDuplicateHashes, packageName, className, previousMethods, methodLevelErrors);
             String lineKey = built.startLine() + "#" + built.name();
             MethodMetric previous = methodsByLine.get(lineKey);
             if (previous == null || methodSpan(built) > methodSpan(previous)) {
@@ -231,14 +231,15 @@ final class PmdFileMetricsBuilder {
     private static MethodMetric measureMethod(String relativePath, ASTExecutableDeclaration exec, String sourceText,
                                                List<PmdViolationRow> fileViolations, MetricOptions options,
                                                RiskCalculator riskCalculator, boolean attachDuplicateHashes,
-                                               String className, Map<String, MethodMetric> previousMethods,
+                                               String packageName, String className,
+                                               Map<String, MethodMetric> previousMethods,
                                                List<FileError> methodLevelErrors) {
         MethodIdentity[] seen = new MethodIdentity[1];
         try {
             return DeepStack.callGrowing(() -> {
                 seen[0] = MethodIdentity.capture(exec, sourceText);
                 return buildMethod(relativePath, exec, sourceText, fileViolations, options, riskCalculator,
-                        attachDuplicateHashes, className, previousMethods, methodLevelErrors);
+                        attachDuplicateHashes, packageName, className, previousMethods, methodLevelErrors);
             });
         } catch (VirtualMachineError overflow) {
             MethodIdentity id = seen[0] != null ? seen[0] : MethodIdentity.unknown(exec);
@@ -298,7 +299,8 @@ final class PmdFileMetricsBuilder {
     private static MethodMetric buildMethod(String relativePath, ASTExecutableDeclaration exec, String sourceText,
                                             List<PmdViolationRow> fileViolations, MetricOptions options,
                                             RiskCalculator riskCalculator, boolean attachDuplicateHashes,
-                                            String className, Map<String, MethodMetric> previousMethods,
+                                            String packageName, String className,
+                                            Map<String, MethodMetric> previousMethods,
                                             List<FileError> methodLevelErrors) {
         String name = exec.getName();
         String kind = exec instanceof ASTConstructorDeclaration ? "CONSTRUCTOR" : "METHOD";
@@ -309,7 +311,7 @@ final class PmdFileMetricsBuilder {
         int physical = Math.max(0, end - start + 1);
         if (MethodAccessorFilter.isTrivialShortAccessor(kind, name, arity, physical)) {
             return skippedShortAccessor(exec, sourceText, name, kind, signature, arity, start, end, physical,
-                    attachDuplicateHashes, className, previousMethods);
+                    attachDuplicateHashes, packageName, className, previousMethods);
         }
         try {
             Integer cycloBox = measureParameter(() -> unboxOrZero(Metric.compute(JavaMetrics.CYCLO, exec, options)));
@@ -356,7 +358,11 @@ final class PmdFileMetricsBuilder {
             boolean trivialBody = stats != null && MethodAccessorFilter.isSingleStatementAccessor(
                     kind, name, arity, cyclo, counted.logicalStatements(), counted.exitPoints(),
                     counted.catchClauses(), counted.localVariableCount());
-            HealthScoreEngine engine = HealthScoreEngine.get();
+            HealthScoreScanContext scanCtx = HealthScoreScanContext.current();
+            String fqcn = HealthScoreScanContext.fqcn(packageName, className);
+            Long artifactId = scanCtx != null ? scanCtx.artifactIdForFqcn(fqcn) : null;
+            HealthScoreEngine engine = scanCtx != null ? scanCtx.engineForArtifact(artifactId) : HealthScoreEngine.get();
+            long configId = scanCtx != null ? scanCtx.configIdForArtifact(artifactId) : 0L;
             HealthScoreEngine.Signals signals = new HealthScoreEngine.Signals(
                     cyclo, cognitive, npath, lengthForScore, arity, counted.maxNestingDepth(),
                     counted.elseIfChain());
@@ -408,7 +414,8 @@ final class PmdFileMetricsBuilder {
                     0, emptyCatch, counted.catchExceptionOrThrowable(),
                     0, 0, counted.maxBooleanOperatorsInCondition(), counted.maxNestingDepth(), arity, god,
                     complexity, level, factors, null, HalsteadMetrics.EMPTY, List.of(), List.of(), methodHash, reuse, List.of(),
-                    bodyHash, structuralOut, npath, ncss, !omitted.isEmpty(), quality, excluded, qualityInputs);
+                    bodyHash, structuralOut, npath, ncss, !omitted.isEmpty(), quality, excluded, qualityInputs,
+                    configId, artifactId);
         } catch (VirtualMachineError e) {
             recordMethodMetricFailure(methodLevelErrors, relativePath, className, signature, start, end, e);
             return failedMethodStub(sourceText, name, kind, signature, returnType(exec), start, end, physical, arity,
@@ -470,7 +477,7 @@ final class PmdFileMetricsBuilder {
                 arity,
                 false, 0, null, factors, null,
                 HalsteadMetrics.EMPTY, List.of(), List.of(),
-                methodHash, reuse, List.of(), bodyHash, structuralOut, 0, 0, true, 0, true, "{}");
+                methodHash, reuse, List.of(), bodyHash, structuralOut, 0, 0, true, 0, true, "{}", 0L, null);
     }
 
     private static String cycloFactor(int cyclo) {
@@ -533,7 +540,8 @@ final class PmdFileMetricsBuilder {
     private static MethodMetric skippedShortAccessor(ASTExecutableDeclaration exec, String sourceText,
                                                      String name, String kind, String signature, int arity,
                                                      int start, int end, int physical, boolean attachDuplicateHashes,
-                                                     String className, Map<String, MethodMetric> previousMethods) {
+                                                     String packageName, String className,
+                                                     Map<String, MethodMetric> previousMethods) {
         int loc = Math.max(1, Math.min(physical, MethodAccessorFilter.MAX_TRIVIAL_PHYSICAL_LINES));
         PmdSourceMethodHashes.Hashes hashes = PmdSourceMethodHashes.fromSourceSlice(sourceText, start, end);
         String bodyHash = hashes.bodyHash() == null ? "" : hashes.bodyHash();
@@ -549,7 +557,7 @@ final class PmdFileMetricsBuilder {
         return new MethodMetric(name, kind, signature, returnType(exec), start, end, 1, physical, loc,
                 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, arity, false, 0.0, RiskLevel.LOW,
                 List.of("excludedFromHealthScore=true"), null, HalsteadMetrics.EMPTY, List.of(), List.of(),
-                methodHash, reuse, List.of(), bodyHash, structuralOut, 1, loc, false, 100, true, "{}");
+                methodHash, reuse, List.of(), bodyHash, structuralOut, 1, loc, false, 100, true, "{}", 0L, null);
     }
 
     /** PMD ihlali ile AST sayısından büyük olan. Skor ve tablo aynı adedi kullanır. */

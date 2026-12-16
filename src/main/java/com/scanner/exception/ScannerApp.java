@@ -538,7 +538,16 @@ public final class ScannerApp {
                     }
                 }
                 for (ComplexityRunner.Engine engine : runner.engines()) {
-                    ComplexityRunner.Result res = runner.analyze(repo.localPath, dir.resolve(base), engine);
+                    ComplexityRunner.Result res;
+                    if (cfg.db.enabled) {
+                        try (PostgresExporter pgScore = new PostgresExporter(cfg);
+                             com.scanner.complexity.HealthScoreScanContext scoreCtx =
+                                     pgScore.openHealthScoreScanContext()) {
+                            res = runner.analyze(repo.localPath, dir.resolve(base), engine);
+                        }
+                    } else {
+                        res = runner.analyze(repo.localPath, dir.resolve(base), engine);
+                    }
                     AnalysisReport.Summary s = res.summary();
                     long high = s.methodRiskDistribution().getOrDefault(RiskLevel.HIGH, 0L);
                     long critical = s.methodRiskDistribution().getOrDefault(RiskLevel.CRITICAL, 0L);

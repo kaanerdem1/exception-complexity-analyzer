@@ -2,6 +2,8 @@
 
 Bu dosya **ortak kaynaktır** (üç repo agent’ı buna göre çalışır). Çelişen eski taslaklar buna uyarlanır.
 
+**Güncel config kaynağı:** `env.code_analyzer_config` — ayrıntılı handoff: [code-analyzer-config-handoff.md](code-analyzer-config-handoff.md). Eski `health_score_catalog_version` kullanılmıyor.
+
 | Repo | Rol |
 |------|-----|
 | `exception-complexity-analyzer` | PMD ölçüm + `HealthScoreEngine`; DB katalog; **rescore API/job** (PMD’siz) |

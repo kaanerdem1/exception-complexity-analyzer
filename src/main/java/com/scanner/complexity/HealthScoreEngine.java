@@ -39,6 +39,10 @@ public final class HealthScoreEngine {
     }
 
     public static HealthScoreEngine get() {
+        HealthScoreScanContext scan = HealthScoreScanContext.current();
+        if (scan != null) {
+            return scan.defaultEngine();
+        }
         HealthScoreEngine current = DEFAULT;
         if (current != null) {
             return current;

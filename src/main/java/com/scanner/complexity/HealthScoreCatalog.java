@@ -81,11 +81,31 @@ public final class HealthScoreCatalog {
         }
     }
 
+    /** {@code config_json} metni (JSON veya YAML). */
+    public static HealthScoreCatalog parseJson(String json) {
+        Map<String, Object> root = new com.google.gson.Gson().fromJson(json, Map.class);
+        if (root == null) {
+            throw new IllegalArgumentException("config_json boş");
+        }
+        return parseFromMap(root);
+    }
+
     @SuppressWarnings("unchecked")
     public static HealthScoreCatalog parse(String yaml) {
         Map<String, Object> root = new Yaml().load(new StringReader(repairPlainKeys(yaml)));
+        if (root == null) {
+            throw new IllegalArgumentException("YAML boş");
+        }
+        return parseFromMap(root);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static HealthScoreCatalog parseFromMap(Map<String, Object> root) {
         Map<String, Integer> priorityWeights = new LinkedHashMap<>();
         Object pw = root.get("priority_weights");
+        if (pw == null) {
+            pw = root.get("priorityWeights");
+        }
         if (pw instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> e : map.entrySet()) {
                 priorityWeights.put(String.valueOf(e.getKey()).toLowerCase(Locale.ROOT), asInt(e.getValue(), 1));
@@ -99,8 +119,8 @@ public final class HealthScoreCatalog {
         if (agg instanceof Map<?, ?> map) {
             w1 = asInt(map.get("w1"), 50);
             w2 = asInt(map.get("w2"), 50);
-            drillClasses = asInt(map.get("drill_worst_classes"), 3);
-            drillMethods = asInt(map.get("drill_worst_methods"), 5);
+            drillClasses = asInt(firstPresent(map, "drill_worst_classes", "drillWorstClasses"), 3);
+            drillMethods = asInt(firstPresent(map, "drill_worst_methods", "drillWorstMethods"), 5);
         }
         List<Rule> rules = new ArrayList<>();
         Object rawRules = root.get("rules");
@@ -117,6 +137,9 @@ public final class HealthScoreCatalog {
     }
 
     private static Rule readRule(Map<?, ?> map, Map<String, Integer> priorityWeights) {
+        if (Boolean.FALSE.equals(map.get("enabled"))) {
+            return disabledRule(map);
+        }
         String priority = stringOr(map.get("priority"), "low").toLowerCase(Locale.ROOT);
         int weight = map.get("weight") == null
                 ? priorityWeights.getOrDefault(priority, 1)
@@ -146,12 +169,42 @@ public final class HealthScoreCatalog {
                 Math.max(0, weight),
                 kind,
                 stringOr(map.get("signal"), ""),
-                asInt(map.get("metric_max"), 1),
-                Boolean.TRUE.equals(map.get("skip_on_record")),
+                asInt(firstPresent(map, "metric_max", "metricMax"), 1),
+                boolField(map, "skip_on_record", "skipOnRecord"),
                 List.copyOf(aliases),
                 Math.min(100, penalty),
                 "log".equalsIgnoreCase(stringOr(map.get("scale"), "")),
-                Math.max(0, asInt(map.get("overflow_max"), 0)));
+                Math.max(0, asInt(firstPresent(map, "overflow_max", "overflowMax"), 0)));
+    }
+
+    private static Rule disabledRule(Map<?, ?> map) {
+        return new Rule(
+                stringOr(map.get("id"), ""),
+                stringOr(map.get("concept"), stringOr(map.get("id"), "")),
+                Axis.COMPLEXITY,
+                Scope.METHOD,
+                0,
+                Kind.VIOLATION,
+                "",
+                1,
+                false,
+                List.of(),
+                100,
+                false,
+                0);
+    }
+
+    private static Object firstPresent(Map<?, ?> map, String... keys) {
+        for (String key : keys) {
+            if (map.containsKey(key) && map.get(key) != null) {
+                return map.get(key);
+            }
+        }
+        return null;
+    }
+
+    private static boolean boolField(Map<?, ?> map, String snake, String camel) {
+        return Boolean.TRUE.equals(map.get(snake)) || Boolean.TRUE.equals(map.get(camel));
     }
 
     public String version() {

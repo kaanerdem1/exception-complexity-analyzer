@@ -280,6 +280,8 @@ public final class Config {
         /** Kod karmaşıklığı: metot bazlı risk ve kopya / benzer kod grupları (complexity.enabled=true ile) */
         public final String methodRiskTable;
         public final String methodSimilarityTable;
+        public final String codeAnalyzerConfigTable;
+        public final String classArtifactColumn;
         /** Boşsa tarama kaydına "21.10.2026 11:50:34 tarihli tarama" yazılır */
         public final String note;
         /** Varsayılan açıklamadaki saatin saat dilimi */
@@ -321,6 +323,9 @@ public final class Config {
             methodRiskTable = ident(get(p, "db.method.risk.table", schema + ".method_risk_analyze"), "db.method.risk.table");
             methodSimilarityTable = ident(get(p, "db.method.similarity.table", schema + ".method_similarity"),
                     "db.method.similarity.table");
+            codeAnalyzerConfigTable = ident(get(p, "db.code_analyzer.config.table", schema + ".code_analyzer_config"),
+                    "db.code_analyzer.config.table");
+            classArtifactColumn = ident(get(p, "db.class.artifact.column", "artifact_id"), "db.class.artifact.column");
             similarityMinPercent = Integer.parseInt(get(p, "db.method.similarity.min.percent", "51").trim());
             methodRiskMinScore = Double.parseDouble(get(p, "db.method.risk.min.score", "30").trim());
             if (methodRiskMinScore < 0) {

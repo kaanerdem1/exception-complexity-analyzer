@@ -97,6 +97,43 @@ public final class PostgresExporter implements DbCatalog, AutoCloseable {
         return out;
     }
 
+    /** FQCN → {@code java_class.artifact_id} (kolon yoksa null). */
+    public Long lookupArtifactIdByFqcn(String fqcn) throws SQLException {
+        if (fqcn == null || fqcn.isBlank()) {
+            return null;
+        }
+        if (!hasColumn(db.classTable, db.classArtifactColumn)) {
+            return null;
+        }
+        String fqcnParam = db.caseInsensitive ? fqcn.toLowerCase(Locale.ENGLISH) : fqcn;
+        String column = db.caseInsensitive ? "lower(" + db.classFqcnColumn + ")" : db.classFqcnColumn;
+        String sql = "SELECT " + db.classArtifactColumn + " FROM " + db.classTable
+                + " WHERE " + column + " = ? LIMIT 1";
+        try (PreparedStatement ps = con.prepareStatement(sql)) {
+            ps.setString(1, fqcnParam);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                long id = rs.getLong(1);
+                return rs.wasNull() ? null : id;
+            }
+        }
+    }
+
+    /** Tarama başı DB config + thread-local skor bağlamı. */
+    public com.scanner.complexity.HealthScoreScanContext openHealthScoreScanContext() throws SQLException {
+        com.scanner.complexity.CodeAnalyzerCatalogBundle bundle = CodeAnalyzerConfigLoader.load(con, db);
+        return com.scanner.complexity.HealthScoreScanContext.open(bundle, fqcn -> {
+            try {
+                return lookupArtifactIdByFqcn(fqcn);
+            } catch (SQLException e) {
+                System.err.println("[CONFIG] artifact_id okunamadı (" + fqcn + "): " + e.getMessage());
+                return null;
+            }
+        });
+    }
+
     public Map<Long, List<MethodRow>> findMethods(Collection<Long> classIds) throws SQLException {
         String sql = "SELECT " + db.methodIdColumn + ", " + db.methodClassColumn + ", " + db.methodNameColumn
                 + (db.methodSignatureColumn == null ? "" : ", " + db.methodSignatureColumn)
@@ -1195,6 +1232,8 @@ public final class PostgresExporter implements DbCatalog, AutoCloseable {
         }
         boolean qualityInputsColumn = hasColumn(table, "quality_inputs_json");
         boolean fileHashColumn = hasColumn(table, "file_hash");
+        boolean configIdColumn = hasColumn(table, "config_id");
+        boolean artifactIdColumn = hasColumn(table, "artifact_id");
         PreparedStatement ps = con.prepareStatement("INSERT INTO " + table
                 + " (scan_run_id, method_uid, file_path, class_name, method_signature, start_line, end_line, is_parser,"
                 + " is_pmd, ncss_loc, risk_score, risk_level"
@@ -1204,9 +1243,12 @@ public final class PostgresExporter implements DbCatalog, AutoCloseable {
                 + ", body_hash, structural_hash, java_method_id,"
                 + " created_at" + (repoColumns ? ", project_key, repo" : "")
                 + (fileHashColumn ? ", file_hash" : "")
+                + (configIdColumn ? ", config_id" : "")
+                + (artifactIdColumn ? ", artifact_id" : "")
                 + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?" + (qualityColumn ? ",?" : "") + ",?::jsonb"
                 + (qualityInputsColumn ? ",?::jsonb" : "") + ",?,?,?,now()"
-                + (repoColumns ? ",?,?" : "") + (fileHashColumn ? ",?" : "") + ")"
+                + (repoColumns ? ",?,?" : "") + (fileHashColumn ? ",?" : "")
+                + (configIdColumn ? ",?" : "") + (artifactIdColumn ? ",?" : "") + ")"
                 + " ON CONFLICT (scan_run_id, method_uid, is_parser, is_pmd) DO NOTHING");
         int count = 0;
         try {
@@ -1250,7 +1292,17 @@ public final class PostgresExporter implements DbCatalog, AutoCloseable {
                     ps.setString(i++, repo.slug);
                 }
                 if (fileHashColumn) {
-                    ps.setString(i, row.file.fileHash());
+                    ps.setString(i++, row.file.fileHash());
+                }
+                if (configIdColumn) {
+                    if (row.method.codeAnalyzerConfigId() > 0) {
+                        ps.setLong(i++, row.method.codeAnalyzerConfigId());
+                    } else {
+                        ps.setNull(i++, java.sql.Types.BIGINT);
+                    }
+                }
+                if (artifactIdColumn) {
+                    setLong(ps, i++, row.method.scoringArtifactId());
                 }
                 if (row.ref.dbMethodId != null) ci.methodsMatched++;
                 ps.addBatch();

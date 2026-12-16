@@ -1,0 +1,25 @@
+{
+  "version": "health-v1",
+  "priority_weights": { "critical": 10, "high": 6, "medium": 3, "low": 1 },
+  "aggregation": { "w1": 50, "w2": 50, "drill_worst_classes": 3, "drill_worst_methods": 5 },
+  "bands": {
+    "quality": { "cok_iyi": 90, "iyi": 75, "orta": 50, "zayif": 25 },
+    "complexity_reported": { "cok_iyi_max": 24, "iyi_max": 49, "orta_max": 74, "zayif_max": 89 }
+  },
+  "rules": [
+    {
+      "id": "CyclomaticComplexity",
+      "concept": "branching",
+      "axis": "complexity",
+      "scope": "method",
+      "priority": "critical",
+      "weight": 14,
+      "kind": "metric",
+      "signal": "cyclomaticComplexity",
+      "metric_max": 40,
+      "overflow_max": 200,
+      "enabled": true,
+      "aliases": ["CyclomaticComplexMethod", "cyclomatic_complexity"]
+    }
+  ]
+}
