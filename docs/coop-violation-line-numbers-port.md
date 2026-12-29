@@ -1,118 +1,190 @@
-# Canlı coop koduna ihlal satır numaraları (port)
+# İhlal satır numaraları — class class (coop / canlı ağaç)
 
-**Kaynak (referans):** `exception-complexity-analyzer` `main`, commit `f414777` (+ `1f21783` yalnız `use()` — coop’ta zaten varsa gerekmez).
+Patch kullanma. **Kaynak:** bu repo `main` (`src/main/java/...`). Coop’ta aynı paket yolları varsayılır.
 
-**Hedef:** `/Users/kaanerdem/Desktop/system-code-analyzer-coop-branch@ee3a725afc1` (prod JAR bu ağaçtan).
+**Dokunulmayan sınıflar:** `ScannerApp`, `PostgresExporter`, `CodeAnalyzerConfigLoader`, `HealthScoreScanContext`, `HealthScoreEngine` skor metodu gövdesi, jar `artifact_id` seçimi.
 
-Jar/config (`artifact_id`, `config_id`, DB catalog) **dokunulmaz**; yalnızca PMD ihlallerinin **satırı** DB JSON’larına ve measurement’a eklenir.
-
----
-
-## DB şeması
-
-Yeni kolon **yok**. Mevcut JSON alanları:
-
-| Alan | Yeni içerik |
-|------|-------------|
-| `risk_inputs_json.violationFlags` | `{ "complexity": [...], "quality": [...] }` |
-| `quality_inputs_json.flags` | Kalite ekseni violation listesi (satırlı) |
-| `risk_inputs_json.rescoreMeasurement.hits[]` | `beginLine`, `endLine` (schema 1 hâlâ okunur; yeni taramalar schema 2) |
-
-Eski `camr` satırları değişmez; **yeni tam tarama** sonrası dolur.
+**DB:** yeni kolon yok. `risk_inputs_json` + `quality_inputs_json` güncellenir.
 
 ---
 
-## Dosya listesi (minimal)
+## 1. YENİ — `ViolationFlagsJson.java`
 
-| Dosya | İşlem |
-|-------|--------|
-| `ViolationFlagsJson.java` | **Yeni** — `main`’den kopyala |
-| `HealthScoreEngine.java` | `Hit` record → `beginLine`, `endLine` |
-| `PmdFileMetricsBuilder.java` | `hitsInRange` satır aktar; `ViolationFlagsJson.build` + `mergeQualityFlags`; `MethodMetric` ctor’a `violationFlagsJson` |
-| `MethodMetric.java` | Son alan: `violationFlagsJson` (+ tüm `new MethodMetric(...)` / `withImputed` / stub’lar) |
-| `AnalysisReportJsonWriter.java` | `writeRiskInputs` içinde `violationFlags` yaz |
-| `HealthScoreMeasurement.java` | `SCHEMA = 2`; hits’e satır; parse schema 1 ve 2 |
-| `CodeAnalyzerConfigSmoke.java` | İsteğe smoke satır testi |
+Dosyanın tamamını `main`’den kopyala:
 
-`PostgresExporter` / `ComplexityJson`: **değişiklik gerekmez** — zaten `riskInputs` / `quality_inputs_json` metottan gelir.
+`src/main/java/com/scanner/complexity/ViolationFlagsJson.java`
 
 ---
 
-## macOS — patch ile dene (coop ≈ `f414777` öncesi `main` ise)
+## 2. `HealthScoreEngine.java`
 
-```bash
-cd "/Users/kaanerdem/Desktop/system-code-analyzer-coop-branch@ee3a725afc1"
+`Hit` record’unu genişlet (skor mantığı aynı; sadece taşıyıcı alan):
+
+**Önce (coop):**
+```java
+public record Hit(String ruleName, boolean lowWeight) {
+    public Hit(String ruleName) {
+        this(ruleName, false);
+    }
+}
 ```
 
-```bash
-git status
-```
+**Sonra:**
+```java
+public record Hit(String ruleName, boolean lowWeight, int beginLine, int endLine) {
+    public Hit(String ruleName) {
+        this(ruleName, false, 0, 0);
+    }
 
-```bash
-git apply --check "/path/to/exception-complexity-analyzer/docs/patches/violation-line-numbers-f414777.patch"
-```
-
-`--check` temizse:
-
-```bash
-git am "/path/to/exception-complexity-analyzer/docs/patches/violation-line-numbers-f414777.patch"
-```
-
-Conflict çıkarsa patch’i bırak; aşağıdaki **manuel** adımları uygula (coop’ta sınıf adları / `MethodMetric` alan sırası farklı olabilir).
-
----
-
-## Manuel port (özet)
-
-1. **`HealthScoreEngine.Hit`** — üçüncü/dördüncü alan `int beginLine, int endLine`; eski ctor’lar `0, 0` verir.
-
-2. **`PmdFileMetricsBuilder.hitsInRange`** — `new Hit(rule, sealed, row.beginLine(), row.endLine())`.
-
-3. **`ViolationFlagsJson`** — tam dosyayı `main`’den al.
-
-4. **`buildMethod`** (veya eşdeğeri) — skor sonrası:
-   - `violationFlagsJson = ViolationFlagsJson.build(engine.catalog(), hits)`
-   - `qualityInputsMerged = ViolationFlagsJson.mergeQualityFlags(health.qualityInputsJson(), violationFlagsJson)`
-   - DB’ye giden `quality_inputs_json` = merged string.
-
-5. **`MethodMetric`** — `violationFlagsJson` alanı; imputed/stub constructor’lara `""` ekle.
-
-6. **`AnalysisReportJsonWriter.writeRiskInputs`** — `rescoreMeasurement` bloğundan sonra:
-   ```java
-   if (m.violationFlagsJson() != null && !m.violationFlagsJson().isBlank()) {
-       w.name(ViolationFlagsJson.RISK_INPUTS_KEY);
-       w.jsonValue(m.violationFlagsJson());
-   }
-   ```
-
-7. **`HealthScoreMeasurement`** — yaz/oku satır; `measurementSchema` 2; geriye uyum schema 1.
-
----
-
-## Derleme / smoke
-
-```bash
-mvn -q compile
-```
-
-```bash
-mvn -q compile exec:java -Dexec.mainClass=com.scanner.complexity.CodeAnalyzerConfigSmoke
-```
-
-Prod JAR:
-
-```bash
-mvn -q package -DskipTests
+    public Hit(String ruleName, boolean lowWeight) {
+        this(ruleName, lowWeight, 0, 0);
+    }
+}
 ```
 
 ---
 
-## UI sözleşmesi
+## 3. `PmdFileMetricsBuilder.java`
 
-`docs/inventory-ui-agent-handoff.md` § “İhlal satırları (JSON)”.
+### 3a) `hitsInRange` — PMD satırını `Hit`’e aktar
+
+`hits.add(new HealthScoreEngine.Hit(row.ruleName(), sealedSwitch));`
+
+→
+
+```java
+hits.add(new HealthScoreEngine.Hit(row.ruleName(), sealedSwitch,
+        row.beginLine(), row.endLine()));
+```
+
+### 3b) `buildMethod` (skor hesaplandıktan sonra, `MethodMetric` dönmeden önce)
+
+`measurementJson` satırının hemen altına:
+
+```java
+String violationFlagsJson = ViolationFlagsJson.build(engine.catalog(), hits);
+String qualityInputsMerged = ViolationFlagsJson.mergeQualityFlags(
+        health.qualityInputsJson(), violationFlagsJson);
+```
+
+DB’ye giden kalite JSON’u artık `health.qualityInputsJson()` değil **`qualityInputsMerged`**.
+
+Reuse/cache dalında skorları önceki satırdan alıyorsan, kaliteyi yine merge et:
+
+```java
+qualityInputsMerged = ViolationFlagsJson.mergeQualityFlags(
+        previous.qualityInputsJson(), violationFlagsJson);
+```
+
+Ana `return new MethodMetric(...)` çağrısında:
+
+- quality parametresi: `qualityInputsMerged`
+- sonda iki string: `measurementJson`, **`violationFlagsJson`** (coop’ta sonda yalnız `measurementJson` varsa bir `""` / alan daha ekle)
+
+### 3c) Stub constructor’lar (`failedMethodStub`, trivial accessor stub, vb.)
+
+`MethodMetric` son argümanları coop’taki gibi `..., configId, artifactId, measurementJson` ise sonuna `, ""` veya `, violationFlagsJson` ekle — **tüm** `new MethodMetric(...)` çağrılarını derleyici hata verene kadar güncelle.
 
 ---
 
-## Sonra (opsiyonel)
+## 4. `MethodMetric.java`
 
-Coop ağacını remote’a branch olarak push ederseniz, `main` ile diff’i burada birleştirebiliriz; prod kaynağı sizin desktop ağacı kalsın, `main` yalnız referans kalır.
+Record’un **son alanı**:
+
+```java
+String rescoreMeasurementJson,
+/** {@link ViolationFlagsJson}; risk_inputs violationFlags. */
+String violationFlagsJson) {
+```
+
+Compact ctor’da:
+
+```java
+violationFlagsJson = violationFlagsJson == null ? "" : violationFlagsJson;
+```
+
+`withImputed` ve `withoutLegacyExtensions` içindeki `new MethodMetric(...)` — sonda `..., rescoreMeasurementJson, violationFlagsJson`.
+
+`withoutLegacyExtensions` stub sonu (main):
+
+```java
+..., 0L, null, "", "");
+```
+
+Coop’ta `rescoreMeasurement` yoksa: son alanlar sizin sıranıza göre `..., "", "")` veya yalnızca `violationFlagsJson` eklenir.
+
+---
+
+## 5. `AnalysisReportJsonWriter.java`
+
+`writeRiskInputs` içinde `rescoreMeasurement` bloğundan **hemen sonra**:
+
+```java
+if (m.violationFlagsJson() != null && !m.violationFlagsJson().isBlank()) {
+    w.name(ViolationFlagsJson.RISK_INPUTS_KEY);
+    w.jsonValue(m.violationFlagsJson());
+}
+```
+
+(Bu blok DB `risk_inputs_json` üretir; `ComplexityJson.riskInputs` bunu kullanır.)
+
+İsteğe rapor JSON’u için aynı dosyada `writeMethod` risk bölümünde de aynı `violationFlags` eklentisi varsa main ile diff al.
+
+---
+
+## 6. `HealthScoreMeasurement.java` (coop’ta dosya varsa)
+
+| Yer | Değişiklik |
+|-----|------------|
+| `SCHEMA` | `1` → `2` |
+| `toJson` hits döngüsü | `beginLine` / `endLine` ekle (`> 0` ise) |
+| `parseFromRiskInputs` | `measurementSchema` **1 ve 2** kabul et; hits okurken `beginLine`/`endLine` (yoksa 0) |
+
+Coop’ta rescore/measurement **yoksa** bu dosyayı atlayabilirsin; `violationFlags` yine çalışır.
+
+---
+
+## 7. İsteğe — `CodeAnalyzerConfigSmoke.java`
+
+Satır + `ViolationFlagsJson` smoke testi (main’deki `f414777` ekleri).
+
+---
+
+## JSON çıktı (UI / DB)
+
+**`risk_inputs_json.violationFlags`:**
+```json
+{
+  "complexity": [{ "ruleId": "...", "ruleName": "...", "beginLine": 10, "endLine": 10, "lowWeight": false }],
+  "quality": []
+}
+```
+
+**`quality_inputs_json.flags`:** `violationFlags.quality` kopyası.
+
+Sentetik `EmptyCatchBlock` hit’leri (`new Hit("EmptyCatchBlock")` satırsız) → `beginLine` yazılmaz.
+
+---
+
+## Bu repoda diff için
+
+Yalnızca yukarıdaki dosyaları coop ile karşılaştır:
+
+```text
+src/main/java/com/scanner/complexity/ViolationFlagsJson.java          (yeni)
+src/main/java/com/scanner/complexity/HealthScoreEngine.java           (Hit)
+src/main/java/com/scanner/complexity/PmdFileMetricsBuilder.java
+src/main/java/com/scanner/complexity/MethodMetric.java
+src/main/java/com/scanner/complexity/AnalysisReportJsonWriter.java
+src/main/java/com/scanner/complexity/HealthScoreMeasurement.java      (varsa)
+```
+
+`main` şu an bu haliyle pushlu; Mac’te:
+
+```bash
+diff -ru \
+  "/Users/kaanerdem/Desktop/system-code-analyzer-coop-branch@ee3a725afc1/src/main/java/com/scanner/complexity" \
+  "/path/to/exception-complexity-analyzer/src/main/java/com/scanner/complexity"
+```
+
+Deploy sonrası **tam karmaşıklık taraması** gerekir (eski satırlarda `violationFlags` yok).
