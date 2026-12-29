@@ -343,8 +343,17 @@ public final class PmdNativeProjectScanner {
                         Thread.interrupted();
                     }
                     try {
-                        metricsOne(src, base, files, errorSink, violationsByPath, attachDuplicateHashes,
-                                incrementalEngine, cacheCounters);
+                        com.scanner.complexity.HealthScoreScanContext workerCtx =
+                                com.scanner.complexity.HealthScoreEngine.use();
+                        if (workerCtx != null) {
+                            try (workerCtx) {
+                                metricsOne(src, base, files, errorSink, violationsByPath, attachDuplicateHashes,
+                                        incrementalEngine, cacheCounters);
+                            }
+                        } else {
+                            metricsOne(src, base, files, errorSink, violationsByPath, attachDuplicateHashes,
+                                    incrementalEngine, cacheCounters);
+                        }
                     } catch (Throwable t) {
                         String relative = JavaSourceDiscovery.relativePath(base, src);
                         String message = fileSkippedMessage(relative, metricsFailureDetail(t));

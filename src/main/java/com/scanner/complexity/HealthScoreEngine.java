@@ -38,6 +38,23 @@ public final class HealthScoreEngine {
         return IncrementalStateSupport.CACHE_SCHEMA_VERSION;
     }
 
+    /**
+     * Tarama sırasında DB config bağlamını bu thread'e bağlar (try-with-resources).
+     * {@link HealthScoreScanContext#open} ile aynıdır.
+     */
+    public static HealthScoreScanContext use(CodeAnalyzerCatalogBundle bundle,
+                                             Function<String, Long> artifactByFqcn) {
+        return HealthScoreScanContext.open(bundle, artifactByFqcn);
+    }
+
+    /**
+     * Paralel PMD worker'ında üst thread'deki {@link HealthScoreScanContext} kopyası.
+     * Üst thread'de bağlam yoksa {@code null} (çağıran try-with-resources kullanmamalı).
+     */
+    public static HealthScoreScanContext use() {
+        return HealthScoreScanContext.forkFromCurrent();
+    }
+
     public static HealthScoreEngine get() {
         HealthScoreScanContext scan = HealthScoreScanContext.current();
         if (scan != null) {

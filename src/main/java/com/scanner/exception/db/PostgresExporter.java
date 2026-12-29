@@ -129,7 +129,7 @@ public final class PostgresExporter implements DbCatalog, AutoCloseable {
     /** Tarama başı DB config + thread-local skor bağlamı. */
     public com.scanner.complexity.HealthScoreScanContext openHealthScoreScanContext() throws SQLException {
         com.scanner.complexity.CodeAnalyzerCatalogBundle bundle = CodeAnalyzerConfigLoader.load(con, db);
-        return com.scanner.complexity.HealthScoreScanContext.open(bundle, fqcn -> {
+        return com.scanner.complexity.HealthScoreEngine.use(bundle, fqcn -> {
             try {
                 return lookupArtifactIdByFqcn(fqcn);
             } catch (SQLException e) {

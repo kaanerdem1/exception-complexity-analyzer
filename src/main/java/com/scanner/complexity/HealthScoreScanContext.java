@@ -27,6 +27,18 @@ public final class HealthScoreScanContext implements AutoCloseable {
         return ctx;
     }
 
+    /**
+     * Paralel worker thread'inde üst thread'deki bağlamın aynı bundle / lookup ile kopyası.
+     * Üst thread'de bağlam yoksa {@code null}.
+     */
+    public static HealthScoreScanContext forkFromCurrent() {
+        HealthScoreScanContext parent = CURRENT.get();
+        if (parent == null) {
+            return null;
+        }
+        return open(parent.bundle, parent.artifactByFqcn);
+    }
+
     public static HealthScoreScanContext current() {
         return CURRENT.get();
     }
