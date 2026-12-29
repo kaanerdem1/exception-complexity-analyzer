@@ -391,6 +391,10 @@ public final class AnalysisReportJsonWriter {
             w.name(HealthScoreMeasurement.RISK_INPUTS_KEY);
             w.jsonValue(m.rescoreMeasurementJson());
         }
+        if (m.violationFlagsJson() != null && !m.violationFlagsJson().isBlank()) {
+            w.name(ViolationFlagsJson.RISK_INPUTS_KEY);
+            w.jsonValue(m.violationFlagsJson());
+        }
         w.endObject();
     }
 

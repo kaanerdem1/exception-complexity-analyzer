@@ -94,9 +94,13 @@ public final class HealthScoreEngine {
     /** Bu kadar düz else-if kolu, derinlik kuralının birinci payını doldurur. */
     private static final int ELSE_IF_CHAIN_FULL = 50;
 
-    public record Hit(String ruleName, boolean lowWeight) {
+    public record Hit(String ruleName, boolean lowWeight, int beginLine, int endLine) {
         public Hit(String ruleName) {
-            this(ruleName, false);
+            this(ruleName, false, 0, 0);
+        }
+
+        public Hit(String ruleName, boolean lowWeight) {
+            this(ruleName, lowWeight, 0, 0);
         }
     }
 

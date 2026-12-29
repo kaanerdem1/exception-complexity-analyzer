@@ -13,7 +13,7 @@ import java.util.Set;
 /** PMD'siz rescore girdisi; {@code risk_inputs_json.rescoreMeasurement} içinde saklanır. */
 public final class HealthScoreMeasurement {
 
-    public static final int SCHEMA = 1;
+    public static final int SCHEMA = 2;
     public static final String RISK_INPUTS_KEY = "rescoreMeasurement";
 
     private HealthScoreMeasurement() {
@@ -59,6 +59,12 @@ public final class HealthScoreMeasurement {
                 JsonObject h = new JsonObject();
                 h.addProperty("ruleName", hit.ruleName());
                 h.addProperty("lowWeight", hit.lowWeight());
+                if (hit.beginLine() > 0) {
+                    h.addProperty("beginLine", hit.beginLine());
+                }
+                if (hit.endLine() > 0) {
+                    h.addProperty("endLine", hit.endLine());
+                }
                 hitArr.add(h);
             }
         }
@@ -82,7 +88,11 @@ public final class HealthScoreMeasurement {
             return java.util.Optional.empty();
         }
         JsonObject m = obj.getAsJsonObject(RISK_INPUTS_KEY);
-        if (!m.has("measurementSchema") || m.get("measurementSchema").getAsInt() != SCHEMA) {
+        if (!m.has("measurementSchema")) {
+            return java.util.Optional.empty();
+        }
+        int schema = m.get("measurementSchema").getAsInt();
+        if (schema != 1 && schema != SCHEMA) {
             return java.util.Optional.empty();
         }
         if (!m.has("signals") || !m.get("signals").isJsonObject()) {
@@ -109,9 +119,12 @@ public final class HealthScoreMeasurement {
             if (!h.has("ruleName")) {
                 continue;
             }
+            int begin = h.has("beginLine") ? h.get("beginLine").getAsInt() : 0;
+            int end = h.has("endLine") ? h.get("endLine").getAsInt() : 0;
             hits.add(new HealthScoreEngine.Hit(
                     h.get("ruleName").getAsString(),
-                    h.has("lowWeight") && h.get("lowWeight").getAsBoolean()));
+                    h.has("lowWeight") && h.get("lowWeight").getAsBoolean(),
+                    begin, end));
         }
         Set<String> omitted = new LinkedHashSet<>();
         if (m.has("omittedSignals") && m.get("omittedSignals").isJsonArray()) {

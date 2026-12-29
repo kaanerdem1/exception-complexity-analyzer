@@ -58,8 +58,8 @@ UI (Phase B’de jar override varken önemli): *“N sınıf için jar ayarı uy
 |------|---------|
 | `config_id` | Opsiyonel: metot detay / tarama özeti — *“Hesap: config #123”*. Rescore sonrası skor ile birlikte güncellenmeli. |
 | `artifact_id` (camr) | Jar override Phase B; detayda “hangi jar config’i” gösterimi. |
-| Config değişti, rescore bitmedi | Liste eski skor gösterir; banner: *“Yeni ayarlar uygulandı, skorlar güncelleniyor…”* |
-| Config değişti, sadece pricing, rescore bitti | Refetch; kullanıcıya ek tarama **önerilmez**. |
+| Config değişti, tarama sürüyor | Eski `scan_run` veya “güncelleniyor” banner |
+| Tarama bitti | Yeni `scan_run` + `config_id` ile refetch |
 
 **Yapılmayacak:** UI içinde skor hesaplama, yaml/catalog parse, ikinci `HealthScoreEngine`. Tüm skorlar DB’den (analyzer yazdığı `camr`).
 
@@ -100,9 +100,8 @@ Analyzer endpoint’lerini UI **çağırmaz**; yalnız Backend.
 
 ## Test checklist (UI QA)
 
-- [ ] Sadece weight değiştir → Uygula → “güncelleniyor” → skorlar değişir, tarama CTA çıkmaz.
-- [ ] Mock’ta yeni rule id ekle → banner “tam analiz” + rescore spinner yok.
-- [ ] Rescore `skippedIncomplete > 0` → banner + sayı.
+- [ ] Weight değiştir → Uygula → tarama kuyruğu / running → bitti → yeni skor.
+- [ ] Yeni rule id → Uygula → yine tarama (isteğe bilgi metni).
 - [ ] Yetkisiz kullanıcı Apply → 403 mesajı.
 - [ ] `bands` düzenle → skor bandı etiketleri hâlâ sabit (bilgi metni var).
 - [ ] Sonuç sayfası refetch sonrası `config_id` ile skor uyumlu (manuel DB veya API).

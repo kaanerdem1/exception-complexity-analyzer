@@ -27,7 +27,9 @@ public final class CodeAnalyzerConfigSmoke {
         HealthScoreEngine engine = new HealthScoreEngine(catalog);
 
         HealthScoreEngine.Signals signals = new HealthScoreEngine.Signals(22, 8, 120, 45, 2, 3, 1);
-        List<HealthScoreEngine.Hit> hits = List.of(new HealthScoreEngine.Hit("EmptyCatchBlock", false));
+        List<HealthScoreEngine.Hit> hits = List.of(
+                new HealthScoreEngine.Hit("EmptyCatchBlock", false, 42, 42),
+                new HealthScoreEngine.Hit("EmptyCatchBlock", false, 88, 88));
         HealthScoreEngine.MethodScore a = engine.scoreMethod(signals, hits, false, java.util.Set.of());
 
         JsonObject tuned = JsonParser.parseString(baseJson).getAsJsonObject();
@@ -53,8 +55,21 @@ public final class CodeAnalyzerConfigSmoke {
         if (!HealthScoreMeasurement.isComplete(wrapRiskInputs(measurement))) {
             throw new IllegalStateException("Measurement round-trip başarısız");
         }
+        var parsed = HealthScoreMeasurement.parseFromRiskInputs(wrapRiskInputs(measurement)).orElseThrow();
+        if (parsed.hits().size() != 2 || parsed.hits().get(0).beginLine() != 42) {
+            throw new IllegalStateException("Measurement satır numarası round-trip başarısız");
+        }
+        HealthScoreCatalog fullCatalog = HealthScoreCatalog.loadDefault();
+        String flags = ViolationFlagsJson.build(fullCatalog, hits);
+        String quality = ViolationFlagsJson.mergeQualityFlags("{\"score\":80}", flags);
+        if (!quality.contains("\"flags\"") || !quality.contains("\"beginLine\":42")) {
+            throw new IllegalStateException("Kalite flags satır yazımı başarısız: " + quality);
+        }
+        if (!flags.contains("\"beginLine\":42") || !flags.contains("\"quality\"")) {
+            throw new IllegalStateException("violationFlags JSON beklenen yapıda değil: " + flags);
+        }
 
-        System.out.println("OK config_json parse, weight, jar bundle (artifact_id=99), measurement");
+        System.out.println("OK config_json parse, weight, jar bundle (artifact_id=99), measurement+lines, violationFlags");
         System.out.printf("  global complexity=%.2f, jar complexity=%.2f%n", globalC, jarC);
         System.out.printf("  metric_max 40→10: %.2f → %.2f%n", a.complexity(), b.complexity());
     }
