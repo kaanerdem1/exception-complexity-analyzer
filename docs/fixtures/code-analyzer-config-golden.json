@@ -20,6 +20,24 @@
       "overflow_max": 200,
       "enabled": true,
       "aliases": ["CyclomaticComplexMethod", "cyclomatic_complexity"]
+    },
+    {
+      "id": "CompareObjectsWithEquals",
+      "concept": "reference_equals",
+      "axis": "quality",
+      "scope": "method",
+      "priority": "critical",
+      "kind": "violation",
+      "enabled": true
+    },
+    {
+      "id": "UseEqualsToCompareStrings",
+      "concept": "string_equals",
+      "axis": "quality",
+      "scope": "method",
+      "priority": "critical",
+      "kind": "violation",
+      "enabled": true
     }
   ]
 }
