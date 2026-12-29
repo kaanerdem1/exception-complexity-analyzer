@@ -1,0 +1,366 @@
+From f41477745aa97709fdafeca63d875645823b55c9 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Tue, 29 Dec 2026 06:48:24 +0000
+Subject: [PATCH] feat: PMD violation line numbers in risk and quality JSON
+ flags
+
+Co-authored-by: kaanerdem1 <kaanerdem1@users.noreply.github.com>
+---
+ docs/inventory-ui-agent-handoff.md            |  9 +--
+ .../complexity/AnalysisReportJsonWriter.java  |  4 +
+ .../complexity/CodeAnalyzerConfigSmoke.java   | 19 ++++-
+ .../scanner/complexity/HealthScoreEngine.java |  8 +-
+ .../complexity/HealthScoreMeasurement.java    | 19 ++++-
+ .../com/scanner/complexity/MethodMetric.java  |  9 ++-
+ .../complexity/PmdFileMetricsBuilder.java     | 18 +++--
+ .../complexity/ViolationFlagsJson.java        | 76 +++++++++++++++++++
+ 8 files changed, 140 insertions(+), 22 deletions(-)
+ create mode 100644 src/main/java/com/scanner/complexity/ViolationFlagsJson.java
+
+diff --git a/docs/inventory-ui-agent-handoff.md b/docs/inventory-ui-agent-handoff.md
+index 3e3f8d1..c69c72d 100644
+--- a/docs/inventory-ui-agent-handoff.md
++++ b/docs/inventory-ui-agent-handoff.md
+@@ -58,8 +58,8 @@ UI (Phase B’de jar override varken önemli): *“N sınıf için jar ayarı uy
+ |------|---------|
+ | `config_id` | Opsiyonel: metot detay / tarama özeti — *“Hesap: config #123”*. Rescore sonrası skor ile birlikte güncellenmeli. |
+ | `artifact_id` (camr) | Jar override Phase B; detayda “hangi jar config’i” gösterimi. |
+-| Config değişti, rescore bitmedi | Liste eski skor gösterir; banner: *“Yeni ayarlar uygulandı, skorlar güncelleniyor…”* |
+-| Config değişti, sadece pricing, rescore bitti | Refetch; kullanıcıya ek tarama **önerilmez**. |
++| Config değişti, tarama sürüyor | Eski `scan_run` veya “güncelleniyor” banner |
++| Tarama bitti | Yeni `scan_run` + `config_id` ile refetch |
+ 
+ **Yapılmayacak:** UI içinde skor hesaplama, yaml/catalog parse, ikinci `HealthScoreEngine`. Tüm skorlar DB’den (analyzer yazdığı `camr`).
+ 
+@@ -100,9 +100,8 @@ Analyzer endpoint’lerini UI **çağırmaz**; yalnız Backend.
+ 
+ ## Test checklist (UI QA)
+ 
+-- [ ] Sadece weight değiştir → Uygula → “güncelleniyor” → skorlar değişir, tarama CTA çıkmaz.
+-- [ ] Mock’ta yeni rule id ekle → banner “tam analiz” + rescore spinner yok.
+-- [ ] Rescore `skippedIncomplete > 0` → banner + sayı.
++- [ ] Weight değiştir → Uygula → tarama kuyruğu / running → bitti → yeni skor.
++- [ ] Yeni rule id → Uygula → yine tarama (isteğe bilgi metni).
+ - [ ] Yetkisiz kullanıcı Apply → 403 mesajı.
+ - [ ] `bands` düzenle → skor bandı etiketleri hâlâ sabit (bilgi metni var).
+ - [ ] Sonuç sayfası refetch sonrası `config_id` ile skor uyumlu (manuel DB veya API).
+diff --git a/src/main/java/com/scanner/complexity/AnalysisReportJsonWriter.java b/src/main/java/com/scanner/complexity/AnalysisReportJsonWriter.java
+index c23052a..5d8920b 100644
+--- a/src/main/java/com/scanner/complexity/AnalysisReportJsonWriter.java
++++ b/src/main/java/com/scanner/complexity/AnalysisReportJsonWriter.java
+@@ -391,6 +391,10 @@ public final class AnalysisReportJsonWriter {
+             w.name(HealthScoreMeasurement.RISK_INPUTS_KEY);
+             w.jsonValue(m.rescoreMeasurementJson());
+         }
++        if (m.violationFlagsJson() != null && !m.violationFlagsJson().isBlank()) {
++            w.name(ViolationFlagsJson.RISK_INPUTS_KEY);
++            w.jsonValue(m.violationFlagsJson());
++        }
+         w.endObject();
+     }
+ 
+diff --git a/src/main/java/com/scanner/complexity/CodeAnalyzerConfigSmoke.java b/src/main/java/com/scanner/complexity/CodeAnalyzerConfigSmoke.java
+index 1c60844..ca211d4 100644
+--- a/src/main/java/com/scanner/complexity/CodeAnalyzerConfigSmoke.java
++++ b/src/main/java/com/scanner/complexity/CodeAnalyzerConfigSmoke.java
+@@ -27,7 +27,9 @@ public final class CodeAnalyzerConfigSmoke {
+         HealthScoreEngine engine = new HealthScoreEngine(catalog);
+ 
+         HealthScoreEngine.Signals signals = new HealthScoreEngine.Signals(22, 8, 120, 45, 2, 3, 1);
+-        List<HealthScoreEngine.Hit> hits = List.of(new HealthScoreEngine.Hit("EmptyCatchBlock", false));
++        List<HealthScoreEngine.Hit> hits = List.of(
++                new HealthScoreEngine.Hit("EmptyCatchBlock", false, 42, 42),
++                new HealthScoreEngine.Hit("EmptyCatchBlock", false, 88, 88));
+         HealthScoreEngine.MethodScore a = engine.scoreMethod(signals, hits, false, java.util.Set.of());
+ 
+         JsonObject tuned = JsonParser.parseString(baseJson).getAsJsonObject();
+@@ -53,8 +55,21 @@ public final class CodeAnalyzerConfigSmoke {
+         if (!HealthScoreMeasurement.isComplete(wrapRiskInputs(measurement))) {
+             throw new IllegalStateException("Measurement round-trip başarısız");
+         }
++        var parsed = HealthScoreMeasurement.parseFromRiskInputs(wrapRiskInputs(measurement)).orElseThrow();
++        if (parsed.hits().size() != 2 || parsed.hits().get(0).beginLine() != 42) {
++            throw new IllegalStateException("Measurement satır numarası round-trip başarısız");
++        }
++        HealthScoreCatalog fullCatalog = HealthScoreCatalog.loadDefault();
++        String flags = ViolationFlagsJson.build(fullCatalog, hits);
++        String quality = ViolationFlagsJson.mergeQualityFlags("{\"score\":80}", flags);
++        if (!quality.contains("\"flags\"") || !quality.contains("\"beginLine\":42")) {
++            throw new IllegalStateException("Kalite flags satır yazımı başarısız: " + quality);
++        }
++        if (!flags.contains("\"beginLine\":42") || !flags.contains("\"quality\"")) {
++            throw new IllegalStateException("violationFlags JSON beklenen yapıda değil: " + flags);
++        }
+ 
+-        System.out.println("OK config_json parse, weight, jar bundle (artifact_id=99), measurement");
++        System.out.println("OK config_json parse, weight, jar bundle (artifact_id=99), measurement+lines, violationFlags");
+         System.out.printf("  global complexity=%.2f, jar complexity=%.2f%n", globalC, jarC);
+         System.out.printf("  metric_max 40→10: %.2f → %.2f%n", a.complexity(), b.complexity());
+     }
+diff --git a/src/main/java/com/scanner/complexity/HealthScoreEngine.java b/src/main/java/com/scanner/complexity/HealthScoreEngine.java
+index d8109c5..7d59c63 100644
+--- a/src/main/java/com/scanner/complexity/HealthScoreEngine.java
++++ b/src/main/java/com/scanner/complexity/HealthScoreEngine.java
+@@ -94,9 +94,13 @@ public final class HealthScoreEngine {
+     /** Bu kadar düz else-if kolu, derinlik kuralının birinci payını doldurur. */
+     private static final int ELSE_IF_CHAIN_FULL = 50;
+ 
+-    public record Hit(String ruleName, boolean lowWeight) {
++    public record Hit(String ruleName, boolean lowWeight, int beginLine, int endLine) {
+         public Hit(String ruleName) {
+-            this(ruleName, false);
++            this(ruleName, false, 0, 0);
++        }
++
++        public Hit(String ruleName, boolean lowWeight) {
++            this(ruleName, lowWeight, 0, 0);
+         }
+     }
+ 
+diff --git a/src/main/java/com/scanner/complexity/HealthScoreMeasurement.java b/src/main/java/com/scanner/complexity/HealthScoreMeasurement.java
+index f2a8b0d..5df3e77 100644
+--- a/src/main/java/com/scanner/complexity/HealthScoreMeasurement.java
++++ b/src/main/java/com/scanner/complexity/HealthScoreMeasurement.java
+@@ -13,7 +13,7 @@ import java.util.Set;
+ /** PMD'siz rescore girdisi; {@code risk_inputs_json.rescoreMeasurement} içinde saklanır. */
+ public final class HealthScoreMeasurement {
+ 
+-    public static final int SCHEMA = 1;
++    public static final int SCHEMA = 2;
+     public static final String RISK_INPUTS_KEY = "rescoreMeasurement";
+ 
+     private HealthScoreMeasurement() {
+@@ -59,6 +59,12 @@ public final class HealthScoreMeasurement {
+                 JsonObject h = new JsonObject();
+                 h.addProperty("ruleName", hit.ruleName());
+                 h.addProperty("lowWeight", hit.lowWeight());
++                if (hit.beginLine() > 0) {
++                    h.addProperty("beginLine", hit.beginLine());
++                }
++                if (hit.endLine() > 0) {
++                    h.addProperty("endLine", hit.endLine());
++                }
+                 hitArr.add(h);
+             }
+         }
+@@ -82,7 +88,11 @@ public final class HealthScoreMeasurement {
+             return java.util.Optional.empty();
+         }
+         JsonObject m = obj.getAsJsonObject(RISK_INPUTS_KEY);
+-        if (!m.has("measurementSchema") || m.get("measurementSchema").getAsInt() != SCHEMA) {
++        if (!m.has("measurementSchema")) {
++            return java.util.Optional.empty();
++        }
++        int schema = m.get("measurementSchema").getAsInt();
++        if (schema != 1 && schema != SCHEMA) {
+             return java.util.Optional.empty();
+         }
+         if (!m.has("signals") || !m.get("signals").isJsonObject()) {
+@@ -109,9 +119,12 @@ public final class HealthScoreMeasurement {
+             if (!h.has("ruleName")) {
+                 continue;
+             }
++            int begin = h.has("beginLine") ? h.get("beginLine").getAsInt() : 0;
++            int end = h.has("endLine") ? h.get("endLine").getAsInt() : 0;
+             hits.add(new HealthScoreEngine.Hit(
+                     h.get("ruleName").getAsString(),
+-                    h.has("lowWeight") && h.get("lowWeight").getAsBoolean()));
++                    h.has("lowWeight") && h.get("lowWeight").getAsBoolean(),
++                    begin, end));
+         }
+         Set<String> omitted = new LinkedHashSet<>();
+         if (m.has("omittedSignals") && m.get("omittedSignals").isJsonArray()) {
+diff --git a/src/main/java/com/scanner/complexity/MethodMetric.java b/src/main/java/com/scanner/complexity/MethodMetric.java
+index a3aa0e1..50406a0 100644
+--- a/src/main/java/com/scanner/complexity/MethodMetric.java
++++ b/src/main/java/com/scanner/complexity/MethodMetric.java
+@@ -70,7 +70,9 @@ public record MethodMetric(
+         /** Skor anında {@code java_class.artifact_id}; envanter eşleşmesi yoksa null. */
+         Long scoringArtifactId,
+         /** {@link HealthScoreMeasurement}; boşsa DB'ye yazılmaz. */
+-        String rescoreMeasurementJson) {
++        String rescoreMeasurementJson,
++        /** {@link ViolationFlagsJson}; risk_inputs violationFlags. */
++        String violationFlagsJson) {
+ 
+     public MethodMetric {
+         halstead = halstead == null ? HalsteadMetrics.EMPTY : halstead;
+@@ -83,6 +85,7 @@ public record MethodMetric(
+         returnType = returnType == null ? "" : returnType;
+         qualityInputsJson = qualityInputsJson == null || qualityInputsJson.isBlank() ? "{}" : qualityInputsJson;
+         rescoreMeasurementJson = rescoreMeasurementJson == null ? "" : rescoreMeasurementJson;
++        violationFlagsJson = violationFlagsJson == null ? "" : violationFlagsJson;
+     }
+ 
+     MethodMetric withImputed(boolean imputed) {
+@@ -94,7 +97,7 @@ public record MethodMetric(
+                 riskFactors, riskBreakdown, halstead, exceptionSmells, codeSmells, methodHash, analysisReused,
+                 accessedFieldNames, bodyHash, structuralHash, npathComplexity, ncssCount, imputed,
+                 qualityScore, excludedFromHealthScore, qualityInputsJson, codeAnalyzerConfigId, scoringArtifactId,
+-                rescoreMeasurementJson);
++                rescoreMeasurementJson, violationFlagsJson);
+     }
+ 
+     /** EXACT_STRUCTURE duplicate gruplama: dönüş tipi + imza (parametre tipleri). */
+@@ -140,6 +143,6 @@ public record MethodMetric(
+                 maxBooleanOperatorsInCondition, maxNestingDepth, parameterCount, godMethod, riskScore, riskLevel,
+                 riskFactors, riskBreakdown, HalsteadMetrics.EMPTY, List.of(), List.of(), "", false, List.of(),
+                 bodyHash == null ? "" : bodyHash, structuralHash == null ? "" : structuralHash, npathComplexity,
+-                ncssCount, false, 0, false, "{}", 0L, null, "");
++                ncssCount, false, 0, false, "{}", 0L, null, "", "");
+     }
+ }
+diff --git a/src/main/java/com/scanner/complexity/PmdFileMetricsBuilder.java b/src/main/java/com/scanner/complexity/PmdFileMetricsBuilder.java
+index a8d00de..e28a485 100644
+--- a/src/main/java/com/scanner/complexity/PmdFileMetricsBuilder.java
++++ b/src/main/java/com/scanner/complexity/PmdFileMetricsBuilder.java
+@@ -396,11 +396,13 @@ final class PmdFileMetricsBuilder {
+                 factors.add(npathFactor(cyclo, npath));
+             }
+             double quality = health.quality();
+-            String qualityInputs = health.qualityInputsJson();
+             boolean excluded = trivialBody;
+             String catalogSource = configId > 0 ? "db" : "classpath";
+             String measurementJson = HealthScoreMeasurement.toJson(
+                     signals, hits, omitted, trivialBody, configId, catalogSource);
++            String violationFlagsJson = ViolationFlagsJson.build(engine.catalog(), hits);
++            String qualityInputsMerged = ViolationFlagsJson.mergeQualityFlags(
++                    health.qualityInputsJson(), violationFlagsJson);
+             boolean reuseScores = reuse && !previous.metricsImputed()
+                     && previous.codeAnalyzerConfigId() == configId;
+             if (reuseScores) {
+@@ -410,7 +412,8 @@ final class PmdFileMetricsBuilder {
+                 quality = previous.qualityScore();
+                 excluded = previous.excludedFromHealthScore();
+                 god = previous.godMethod();
+-                qualityInputs = previous.qualityInputsJson();
++                qualityInputsMerged = ViolationFlagsJson.mergeQualityFlags(
++                        previous.qualityInputsJson(), violationFlagsJson);
+             }
+ 
+             return new MethodMetric(name, kind, signature, returnType(exec), start, end, cyclo, physical, codeLines,
+@@ -419,8 +422,8 @@ final class PmdFileMetricsBuilder {
+                     0, emptyCatch, counted.catchExceptionOrThrowable(),
+                     0, 0, counted.maxBooleanOperatorsInCondition(), counted.maxNestingDepth(), arity, god,
+                     complexity, level, factors, null, HalsteadMetrics.EMPTY, List.of(), List.of(), methodHash, reuse, List.of(),
+-                    bodyHash, structuralOut, npath, ncss, !omitted.isEmpty(), quality, excluded, qualityInputs,
+-                    configId, artifactId, measurementJson);
++                    bodyHash, structuralOut, npath, ncss, !omitted.isEmpty(), quality, excluded, qualityInputsMerged,
++                    configId, artifactId, measurementJson, violationFlagsJson);
+         } catch (VirtualMachineError e) {
+             recordMethodMetricFailure(methodLevelErrors, relativePath, className, signature, start, end, e);
+             return failedMethodStub(sourceText, name, kind, signature, returnType(exec), start, end, physical, arity,
+@@ -482,7 +485,7 @@ final class PmdFileMetricsBuilder {
+                 arity,
+                 false, 0, null, factors, null,
+                 HalsteadMetrics.EMPTY, List.of(), List.of(),
+-                methodHash, reuse, List.of(), bodyHash, structuralOut, 0, 0, true, 0, true, "{}", 0L, null, "");
++                methodHash, reuse, List.of(), bodyHash, structuralOut, 0, 0, true, 0, true, "{}", 0L, null, "", "");
+     }
+ 
+     private static String cycloFactor(int cyclo) {
+@@ -562,7 +565,7 @@ final class PmdFileMetricsBuilder {
+         return new MethodMetric(name, kind, signature, returnType(exec), start, end, 1, physical, loc,
+                 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, arity, false, 0.0, RiskLevel.LOW,
+                 List.of("excludedFromHealthScore=true"), null, HalsteadMetrics.EMPTY, List.of(), List.of(),
+-                methodHash, reuse, List.of(), bodyHash, structuralOut, 1, loc, false, 100, true, "{}", 0L, null, "");
++                methodHash, reuse, List.of(), bodyHash, structuralOut, 1, loc, false, 100, true, "{}", 0L, null, "", "");
+     }
+ 
+     /** PMD ihlali ile AST sayısından büyük olan. Skor ve tablo aynı adedi kullanır. */
+@@ -610,7 +613,8 @@ final class PmdFileMetricsBuilder {
+                 boolean sealedSwitch = exec != null
+                         && "ExhaustiveSwitchHasDefault".equals(row.ruleName())
+                         && sealedExhaustiveDefaultAt(exec, row.beginLine());
+-                hits.add(new HealthScoreEngine.Hit(row.ruleName(), sealedSwitch));
++                hits.add(new HealthScoreEngine.Hit(row.ruleName(), sealedSwitch,
++                        row.beginLine(), row.endLine()));
+             }
+         }
+         return hits;
+diff --git a/src/main/java/com/scanner/complexity/ViolationFlagsJson.java b/src/main/java/com/scanner/complexity/ViolationFlagsJson.java
+new file mode 100644
+index 0000000..87dffdc
+--- /dev/null
++++ b/src/main/java/com/scanner/complexity/ViolationFlagsJson.java
+@@ -0,0 +1,76 @@
++package com.scanner.complexity;
++
++import com.google.gson.JsonArray;
++import com.google.gson.JsonObject;
++import com.google.gson.JsonParser;
++
++import java.util.List;
++
++/** PMD ihlalleri satır numarasıyla — {@code risk_inputs_json.violationFlags}, {@code quality_inputs_json.flags}. */
++public final class ViolationFlagsJson {
++
++    public static final String RISK_INPUTS_KEY = "violationFlags";
++
++    private ViolationFlagsJson() {
++    }
++
++    public static String build(HealthScoreCatalog catalog, List<HealthScoreEngine.Hit> hits) {
++        JsonObject root = new JsonObject();
++        root.add("complexity", flagsForAxis(catalog, hits, HealthScoreCatalog.Axis.COMPLEXITY));
++        root.add("quality", flagsForAxis(catalog, hits, HealthScoreCatalog.Axis.QUALITY));
++        return root.toString();
++    }
++
++    private static JsonArray flagsForAxis(HealthScoreCatalog catalog, List<HealthScoreEngine.Hit> hits,
++                                         HealthScoreCatalog.Axis axis) {
++        JsonArray arr = new JsonArray();
++        if (hits == null || catalog == null) {
++            return arr;
++        }
++        for (HealthScoreEngine.Hit hit : hits) {
++            if (hit.ruleName() == null || hit.ruleName().isBlank()) {
++                continue;
++            }
++            HealthScoreCatalog.Rule rule = catalog.find(hit.ruleName());
++            if (rule == null || rule.kind() != HealthScoreCatalog.Kind.VIOLATION || rule.axis() != axis) {
++                continue;
++            }
++            arr.add(flagObject(hit, rule.id()));
++        }
++        return arr;
++    }
++
++    private static JsonObject flagObject(HealthScoreEngine.Hit hit, String ruleId) {
++        JsonObject o = new JsonObject();
++        o.addProperty("ruleId", ruleId);
++        o.addProperty("ruleName", hit.ruleName());
++        if (hit.beginLine() > 0) {
++            o.addProperty("beginLine", hit.beginLine());
++        }
++        if (hit.endLine() > 0) {
++            o.addProperty("endLine", hit.endLine());
++        }
++        o.addProperty("lowWeight", hit.lowWeight());
++        return o;
++    }
++
++    /** Kalite JSON'una {@code flags} dizisi ekler (varsa üzerine yazar). */
++    public static String mergeQualityFlags(String qualityInputsJson, String violationFlagsJson) {
++        if (violationFlagsJson == null || violationFlagsJson.isBlank()) {
++            return qualityInputsJson;
++        }
++        JsonObject flagsRoot = JsonParser.parseString(violationFlagsJson).getAsJsonObject();
++        if (!flagsRoot.has("quality")) {
++            return qualityInputsJson;
++        }
++        JsonArray qualityFlags = flagsRoot.getAsJsonArray("quality");
++        if (qualityFlags.isEmpty()) {
++            return qualityInputsJson;
++        }
++        JsonObject quality = qualityInputsJson == null || qualityInputsJson.isBlank()
++                ? new JsonObject()
++                : JsonParser.parseString(qualityInputsJson).getAsJsonObject();
++        quality.add("flags", qualityFlags.deepCopy());
++        return quality.toString();
++    }
++}
+\ No newline at end of file
+-- 
+2.43.0
+

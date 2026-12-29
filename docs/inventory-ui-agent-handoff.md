@@ -65,6 +65,37 @@ UI (Phase B’de jar override varken önemli): *“N sınıf için jar ayarı uy
 
 ---
 
+## İhlal satırları (JSON) — analyzer `f414777+`
+
+Tarama sonrası `env.method_risk_analyze` / `camr` (hangi tablo kullanılıyorsa) içinde:
+
+**`risk_inputs_json.violationFlags`** (nesne):
+
+- `complexity`: dizi — karmaşıklık eksenindeki PMD violation kuralları
+- `quality`: dizi — kalite eksenindeki PMD violation kuralları
+
+Her öğe (örnek):
+
+```json
+{
+  "ruleId": "EmptyCatchBlock",
+  "ruleName": "EmptyCatchBlock",
+  "beginLine": 42,
+  "endLine": 44,
+  "lowWeight": false
+}
+```
+
+`beginLine` / `endLine` yoksa veya `0` ise UI satır göstermez (sentetik EmptyCatch filler).
+
+**`quality_inputs_json.flags`**: `violationFlags.quality` ile aynı dizi (metot kalite detay ekranı için).
+
+**`rescoreMeasurement.hits[]`** (varsa): `ruleName`, `lowWeight`, isteğe `beginLine`, `endLine`; `measurementSchema` yeni taramalarda `2`.
+
+UI: metot detayda ihlal listesinde kural adı + **satır**; dosyaya deep-link için `file_path` + `beginLine` yeterli.
+
+---
+
 ## Apply öncesi UX (öneri)
 
 - **Kaydedilmemiş değişiklik** uyarısı (sayfadan çıkış).
